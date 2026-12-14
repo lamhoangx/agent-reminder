@@ -41,20 +41,24 @@ Claude Code đang chạy để nhận hook. Gỡ: `./install.sh uninstall` (gi�
 Clone có thay đổi hay commit cục bộ thì `update` không đụng vào và báo cách xử lý. Cập nhật xong, mở lại các phiên Claude Code
 đang chạy.
 
-## Tin đẩy ra điện thoại (tuỳ chọn)
+## Telegram: nhắc trên điện thoại, trả lời từ điện thoại (tuỳ chọn)
 
-Không có thì mọi thứ vẫn chạy, chỉ là nhắc ở đầu phiên mới. Muốn có tin, đưa vào một script nhận
-`<script> --html "<tin HTML Telegram>"` và thoát 0 khi đã gửi:
+Không có thì mọi thứ vẫn chạy, chỉ là nhắc ở đầu phiên mới. Muốn nhận tin và trả lời từ điện thoại:
 
-```bash
-./install.sh setup --notify-cmd /đường/dẫn/script    # bật launchd, 5 phút kiểm một lần
-./install.sh setup --no-telegram                      # tắt
-```
+1. Tạo bot với [@BotFather](https://t.me/BotFather), nhắn bot một tin bất kỳ (để bot được phép nhắn bạn). Lấy user id của
+   bạn (vd qua [@userinfobot](https://t.me/userinfobot)).
+2. Tạo `~/.claude-agent-reminder/telegram.env` (`chmod 600`) gồm `TELEGRAM_BOT_TOKEN=…` và `TELEGRAM_CHAT_ID=<user id của bạn>`.
+3. Chạy `./install.sh setup --telegram`.
 
-`examples/notify-telegram.sh` là một script mẫu gửi qua Telegram Bot API (cần `~/.claude-agent-reminder/telegram.env` chứa
-`TELEGRAM_BOT_TOKEN` và `TELEGRAM_CHAT_ID`, xem đầu file). Tin ghi dòng `/done_AR7` bấm được, nhưng bấm chỉ có tác dụng khi
-bot của bạn nhận lệnh đó và chạy `reminder.py done AR7 --result "…"` (đường dẫn `reminder.py` nằm ở khoá `script` trong
-`~/.claude-agent-reminder/config.json`). Không có bot như vậy thì báo xong bằng "AR7 xong" trong conversation.
+Lệnh này bật hai job launchd: một job 5 phút kiểm một lần và gửi tin nhắc qua `examples/telegram.py`; một job giữ
+`telegram.py serve` luôn chạy để nhận nút bấm và reply của bạn (chỉ từ `TELEGRAM_CHAT_ID`), cùng các lệnh `/away`, `/back`,
+`/done AR7`. Telegram chỉ giao tin của một bot cho một chương trình đọc, nên dùng bot không chương trình nào khác đọc.
+Tắt cả hai: `./install.sh setup --no-telegram`. Tin ghi dòng `/done_AR7` bấm được để báo xong.
+
+**Dùng kênh của bạn thay thế:** `./install.sh setup --notify-cmd /đường/dẫn/script`, script nhận
+`<script> --html "<tin HTML Telegram>"` và thoát 0 khi đã gửi. Muốn `/done_AR7` chạy, bot của bạn chạy
+`reminder.py done AR7 --result "…"` (đường dẫn `reminder.py` ở khoá `script` trong `~/.claude-agent-reminder/config.json`).
+Không có bot như vậy thì báo xong bằng "AR7 xong" trong conversation.
 
 Có thể thêm kênh riêng theo từng repo bằng `~/.claude-agent-reminder/routes.json`: xem `references/operations.md` mục 7.
 
@@ -73,8 +77,8 @@ mọi conversation Claude Code trên máy này:
 
 Cần notify command hiện được nút (`--buttons '<JSON inline_keyboard>'`) **và bot nhận lượt bấm**: bot kiểm người bấm là bạn rồi
 chạy `reminder.py answer AR12 --pick allow|always|deny|yes|no|<số>` hoặc `reminder.py answer AR12.2 --text "…"` (mã AR đầu tiên của tin
-được reply). Thoát 3: mã đó không còn nhận câu trả lời, coi reply là tin thường. Script mẫu không nhận được lượt bấm nên với nó
-chế độ này trả về terminal ngay.
+được reply). Thoát 3: mã đó không còn nhận câu trả lời, coi reply là tin thường. Với `setup --telegram` thì có sẵn; không có
+chương trình nào nhận lượt bấm thì tin không được gửi và terminal hỏi ngay.
 
 ## Dùng
 
@@ -88,7 +92,7 @@ dùng đầy đủ ở [skills/agent-reminder/SKILL.md](skills/agent-reminder/SK
 install.sh                         cài / gỡ / xem trạng thái
 skills/agent-reminder/             SKILL.md, references/operations.md, scripts/reminder.py (hook, CLI, notify), scripts/install.py
 agents/agent-reminder-manager.md   agent chỉ đọc, rà việc đến hạn trước khi bạn duyệt
-examples/notify-telegram.sh        lệnh gửi tin mẫu
+examples/telegram.py               Telegram: gửi tin nhắc (lệnh notify) và nhận câu trả lời (serve)
 tests/test_agent_reminder.py       python3 -m unittest tests.test_agent_reminder
 ```
 

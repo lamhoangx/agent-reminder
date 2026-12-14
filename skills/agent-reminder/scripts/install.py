@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Install / remove the agent-reminder skill in Claude Code on this Mac. Run it through install.sh at the repo root.
 
-  setup        symlink skill + agent, add 7 hooks to settings.json, add the rule block to CLAUDE.md
+  setup        symlink skill + agent, add 8 hooks to settings.json, add the rule block to CLAUDE.md
+  setup --telegram
+               push reminders to Telegram and take answers from it: examples/telegram.py is the notify command and a
+               second launchd job keeps `telegram.py serve` running. Needs ~/.claude-agent-reminder/telegram.env.
   setup --notify-cmd SCRIPT
-               also push reminders to the phone: a launchd job (every 5 min) sends them through SCRIPT, called as
+               push reminders through your own SCRIPT instead: a launchd job (every 5 min) calls it as
                `SCRIPT --html "<message>"`, exit 0 = sent. Kept in the store: a later plain `setup` keeps it.
   setup --no-telegram
-               stop pushing: forget SCRIPT, stop the launchd job (reminders then show at the start of a new session only)
+               stop pushing: forget the notify command, stop both launchd jobs (reminders then show at session start only)
   uninstall    remove exactly the above; keep the task store (~/.claude-agent-reminder)
   status       show what is installed
   log [N]      last N lines of the push reminder logs (default 20)
@@ -34,6 +37,9 @@ PY = "/usr/bin/python3"
 MARK = "/skills/%s/scripts/reminder.py" % NAME  # a hook whose command contains this belongs to this skill
 LABEL = "local.%s-notify" % NAME
 PLIST = os.path.expanduser("~/Library/LaunchAgents/%s.plist" % LABEL)
+SERVE_LABEL = "local.%s-telegram" % NAME   # keeps examples/telegram.py serve running (setup --telegram)
+SERVE_PLIST = os.path.expanduser("~/Library/LaunchAgents/%s.plist" % SERVE_LABEL)
+TELEGRAM = os.path.join(REPO, "examples", "telegram.py")
 STORE = os.path.expanduser(os.environ.get("AGENT_REMINDER_HOME", "~/.claude-agent-reminder"))
 CONFIG = os.path.join(STORE, "config.json")  # {"notify_cmd": push script, "script": installed reminder.py}
 BACKUP_SUFFIX = ".bak-" + NAME
@@ -193,37 +199,58 @@ def launchctl(*args):
         return False
 
 
-def service():
-    return "gui/%d/%s" % (os.getuid(), LABEL)
+def service(label):
+    return "gui/%d/%s" % (os.getuid(), label)
 
 
-def launchd_loaded():
-    return launchctl("print", service())
-
-
-def launchd_start(script):
+def job_start(label, plist, args, log, **when):
+    """(Re)load a launchd job; `when`: StartInterval=300, or KeepAlive=True."""
     os.makedirs(STORE, exist_ok=True)
-    os.makedirs(os.path.dirname(PLIST), exist_ok=True)
-    log = os.path.join(STORE, "notify-launchd.log")
+    os.makedirs(os.path.dirname(plist), exist_ok=True)
     env = {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", "LANG": "en_US.UTF-8"}
     if "AGENT_REMINDER_HOME" in os.environ:
         env["AGENT_REMINDER_HOME"] = STORE
-    with open(PLIST, "wb") as f:
-        plistlib.dump({"Label": LABEL, "ProgramArguments": [PY, script, "notify"], "StartInterval": 300,
-                       "RunAtLoad": True, "StandardOutPath": log, "StandardErrorPath": log,
-                       "EnvironmentVariables": env}, f)
-    launchctl("bootout", service())
+    log = os.path.join(STORE, log)
+    with open(plist, "wb") as f:
+        plistlib.dump(dict({"Label": label, "ProgramArguments": args, "RunAtLoad": True, "StandardOutPath": log,
+                            "StandardErrorPath": log, "EnvironmentVariables": env}, **when), f)
+    launchctl("bootout", service(label))
     for _ in range(5):  # bootstrap right after bootout can fail while the old job is still going away
-        if launchctl("bootstrap", "gui/%d" % os.getuid(), PLIST):
+        if launchctl("bootstrap", "gui/%d" % os.getuid(), plist):
             break
         time.sleep(2)
-    return launchd_loaded()
+    return launchctl("print", service(label))
+
+
+def job_stop(label, plist):
+    launchctl("bootout", service(label))
+    if os.path.exists(plist):
+        os.remove(plist)
+
+
+def launchd_loaded():
+    return launchctl("print", service(LABEL))
+
+
+def launchd_start(script):
+    return job_start(LABEL, PLIST, [PY, script, "notify"], "notify-launchd.log", StartInterval=300)
 
 
 def launchd_stop():
-    launchctl("bootout", service())
-    if os.path.exists(PLIST):
-        os.remove(PLIST)
+    job_stop(LABEL, PLIST)
+
+
+def serve_loaded():
+    return launchctl("print", service(SERVE_LABEL))
+
+
+def serve_start():
+    return job_start(SERVE_LABEL, SERVE_PLIST, [PY, TELEGRAM, "serve"], "telegram-serve.log", KeepAlive=True,
+                     ThrottleInterval=30)
+
+
+def serve_stop():
+    job_stop(SERVE_LABEL, SERVE_PLIST)
 
 
 # ---------- commands ----------
@@ -246,7 +273,7 @@ def write_config(cfg):
     write_text(CONFIG, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
 
 
-def cmd_setup(notify_cmd=None, no_notify=False):
+def cmd_setup(notify_cmd=None, no_notify=False, telegram=False):
     p = paths()
     print("Claude Code config: %s" % p["cfg"])
     print("Skill:  %s (%s)" % (p["skill"], link(SKILL_SRC, p["skill"])))
@@ -257,10 +284,13 @@ def cmd_setup(notify_cmd=None, no_notify=False):
     write_text(p["claude_md"], add_block(read_text(p["claude_md"])))
     print("Rules:  agent-reminder block in %s" % p["claude_md"])
     cfg = read_config()
-    if no_notify:
+    if no_notify or notify_cmd:
         cfg.pop("notify_cmd", None)
-    elif notify_cmd:
+        cfg.pop("telegram_serve", None)
+    if notify_cmd:
         cfg["notify_cmd"] = notify_cmd
+    if telegram:
+        cfg.update(notify_cmd=TELEGRAM, telegram_serve=True)
     cfg["script"] = p["script"]   # lets a bot find reminder.py (for /done AR7) without knowing the config dir
     write_config(cfg)
     cmd = cfg.get("notify_cmd")
@@ -269,7 +299,11 @@ def cmd_setup(notify_cmd=None, no_notify=False):
         print("Notify: %s%s" % (cmd, "" if os.access(cmd, os.X_OK) else "  ✗ not executable (chmod +x?)"))
     else:
         launchd_stop()
-        print("Push:   no notify command: reminders show only at the start of a new session (turn push on: setup --notify-cmd <script>)")
+        print("Push:   no notify command: reminders show only at the start of a new session (turn push on: setup --telegram)")
+    if cfg.get("telegram_serve"):
+        print("Answers: launchd %s %s" % (SERVE_LABEL, "keeps telegram.py serve running" if serve_start() else "✗ COULD NOT START"))
+    else:
+        serve_stop()
     print("Done. Restart Claude Code sessions that are already open to pick up the hooks.")
 
 
@@ -284,7 +318,8 @@ def cmd_uninstall():
     unlink(SKILL_SRC, p["skill"])
     unlink(AGENT_SRC, p["agent"])
     launchd_stop()
-    print("Removed hooks, rule block, symlinks and launchd job. The task store is kept at %s (delete it by hand if you do not need it)." % STORE)
+    serve_stop()
+    print("Removed hooks, rule block, symlinks and launchd jobs. The task store is kept at %s (delete it by hand if you do not need it)." % STORE)
 
 
 def cmd_status():
@@ -301,11 +336,13 @@ def cmd_status():
     else:
         print("- push     not configured (setup --notify-cmd <script>): reminders show only at the start of a new session%s"
               % ("; ✗ launchd job is still running, remove it with setup --no-telegram" if launchd_loaded() else ""))
+    if read_config().get("telegram_serve"):
+        print("%s answers telegram.py serve (launchd %s)" % (mark(serve_loaded()), SERVE_LABEL))
     print("  store   %s" % STORE)
 
 
 def cmd_log(n):
-    for name in ("notify.log", "notify-launchd.log"):
+    for name in ("notify.log", "notify-launchd.log", "telegram-serve.log"):
         f = os.path.join(STORE, name)
         if os.path.exists(f):
             print("== %s" % f)
@@ -375,12 +412,17 @@ def cmd_update(check_only=False):
 def main(argv):
     cmd = argv[0] if argv else ""
     args = argv[1:]
-    if cmd == "setup" and (args in ([], ["--no-telegram"]) or (len(args) == 2 and args[0] == "--notify-cmd")):
+    if cmd == "setup" and (args in ([], ["--no-telegram"], ["--telegram"]) or (len(args) == 2 and args[0] == "--notify-cmd")):
         notify_cmd = os.path.abspath(os.path.expanduser(args[1])) if args and args[0] == "--notify-cmd" else None
         if notify_cmd and not (os.path.isfile(notify_cmd) and os.access(notify_cmd, os.X_OK)):
             print("--notify-cmd: %s is not an executable file (chmod +x?)" % notify_cmd)
             return 2
-        cmd_setup(notify_cmd, no_notify=args == ["--no-telegram"])
+        env = os.path.join(STORE, "telegram.env")
+        if args == ["--telegram"] and not os.path.isfile(env):
+            print("--telegram: create %s first (chmod 600), with two lines:\n"
+                  "  TELEGRAM_BOT_TOKEN=<token from @BotFather>\n  TELEGRAM_CHAT_ID=<your own user id>" % env)
+            return 2
+        cmd_setup(notify_cmd, no_notify=args == ["--no-telegram"], telegram=args == ["--telegram"])
     elif cmd == "uninstall":
         cmd_uninstall()
     elif cmd == "status":

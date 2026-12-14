@@ -104,7 +104,7 @@ class Cli(unittest.TestCase):
             self.assertIn("uninstall", out)
 
     def test_setup_rejects_bad_arguments(self):
-        for argv in (["setup", "--telegram"], ["setup", "--no-telegram", "x"], ["setup", "--notify-cmd"], ["--no-telegram"],
+        for argv in (["setup", "--telegram", "x"], ["setup", "--no-telegram", "x"], ["setup", "--notify-cmd"], ["--no-telegram"],
                      ["update", "--force"]):
             code, out = self.run_main(*argv)
             self.assertEqual(code, 2, argv)
@@ -129,11 +129,14 @@ class Cli(unittest.TestCase):
                     mock.patch.object(install, "CONFIG", str(store / "config.json")), \
                     mock.patch.object(install, "launchd_start", lambda script: calls.append("start") or True), \
                     mock.patch.object(install, "launchd_stop", lambda: calls.append("stop")), \
-                    mock.patch.object(install, "launchd_loaded", lambda: False):
+                    mock.patch.object(install, "launchd_loaded", lambda: False), \
+                    mock.patch.object(install, "serve_start", lambda: calls.append("serve") or True), \
+                    mock.patch.object(install, "serve_stop", lambda: calls.append("serve-stop")), \
+                    mock.patch.object(install, "serve_loaded", lambda: True):
                 saved = lambda: json.loads((store / "config.json").read_text())
 
                 code, out = self.run_main("setup")                 # nothing to push through: no launchd job
-                self.assertEqual((code, calls), (0, ["stop"]))
+                self.assertEqual((code, calls), (0, ["stop", "serve-stop"]))
                 self.assertIn("no notify command", out)
                 self.assertEqual(install.count_hooks(install.read_json(str(cfg / "settings.json"))), len(install.HOOKS))
                 self.assertTrue(install.has_block(install.read_text(str(cfg / "CLAUDE.md"))))
@@ -142,41 +145,36 @@ class Cli(unittest.TestCase):
 
                 calls.clear()
                 code, out = self.run_main("setup", "--notify-cmd", str(send))
-                self.assertEqual((code, calls), (0, ["start"]))
+                self.assertEqual((code, calls), (0, ["start", "serve-stop"]))
                 self.assertEqual(saved()["notify_cmd"], str(send))
                 self.assertIn(str(send), self.run_main("status")[1])
 
                 calls.clear()                                      # a plain setup keeps the push command
                 self.assertEqual(self.run_main("setup")[0], 0)
-                self.assertEqual((calls, saved()["notify_cmd"]), (["start"], str(send)))
+                self.assertEqual((calls, saved()["notify_cmd"]), (["start", "serve-stop"], str(send)))
 
+                code, out = self.run_main("setup", "--telegram")   # needs telegram.env first
+                self.assertEqual(code, 2)
+                self.assertIn("telegram.env", out)
+                (store / "telegram.env").write_text("TELEGRAM_BOT_TOKEN=1:a\nTELEGRAM_CHAT_ID=2\n")
+                calls.clear()
+                self.assertEqual(self.run_main("setup", "--telegram")[0], 0)
+                self.assertEqual(calls, ["start", "serve"])
+                self.assertEqual((saved()["notify_cmd"], saved()["telegram_serve"]), (install.TELEGRAM, True))
+                self.assertIn("✓ answers", self.run_main("status")[1])
+                calls.clear()                                      # a plain setup keeps both jobs
+                self.run_main("setup")
+                self.assertEqual(calls, ["start", "serve"])
+                calls.clear()                                      # your own command: no Telegram reader
+                self.run_main("setup", "--notify-cmd", str(send))
+                self.assertEqual((calls, saved().get("telegram_serve")), (["start", "serve-stop"], None))
+
+                self.run_main("setup", "--telegram")
                 calls.clear()
                 self.assertEqual(self.run_main("setup", "--no-telegram")[0], 0)
-                self.assertEqual(calls, ["stop"])
+                self.assertEqual(calls, ["stop", "serve-stop"])
                 self.assertNotIn("notify_cmd", saved())
-
-    def test_example_telegram_script_builds_the_bot_api_call(self):
-        """A fake curl stands in for the network: only the call it receives is checked."""
-        with tempfile.TemporaryDirectory() as tmp:
-            home, fake = Path(tmp) / "home", Path(tmp) / "bin"
-            home.mkdir()
-            fake.mkdir()
-            (home / "telegram.env").write_text("TELEGRAM_BOT_TOKEN=111:abc\nTELEGRAM_CHAT_ID=42\n")
-            (fake / "curl").write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$AGENT_REMINDER_HOME/curl.args"\n')
-            (fake / "curl").chmod(0o755)
-            script = str(REPO / "examples" / "notify-telegram.sh")
-            env = dict(os.environ, AGENT_REMINDER_HOME=str(home), PATH=f"{fake}:{os.environ['PATH']}")
-            r = subprocess.run([script, "--html", "<b>AR1</b> xong"], capture_output=True, text=True, env=env)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            args = (home / "curl.args").read_text().splitlines()
-            self.assertIn("https://api.telegram.org/bot111:abc/sendMessage", args)
-            self.assertIn("chat_id=42", args)
-            self.assertIn("parse_mode=HTML", args)
-            self.assertIn("text=<b>AR1</b> xong", args)
-            self.assertEqual(subprocess.run([script, "--html"], capture_output=True, text=True, env=env).returncode, 2)
-            # away mode adds --buttons: this script cannot read the taps, so it refuses and the terminal asks
-            r = subprocess.run([script, "--html", "x", "--buttons", "[]"], capture_output=True, text=True, env=env)
-            self.assertEqual(r.returncode, 2)
+                self.assertNotIn("telegram_serve", saved())
 
 
 class Update(unittest.TestCase):
@@ -771,6 +769,176 @@ class Away(unittest.TestCase):
     def test_needs_a_notify_command(self):
         self.env["AGENT_REMINDER_NOTIFY_CMD"] = ""
         self.assertIn("notify command", self.run_r("away", "on", status=2).stderr)
+
+
+class FakeTelegram:
+    """A local stand-in for the Bot API (TELEGRAM_API points at it): records every call, answers from `reply`."""
+
+    def __init__(self, reply):
+        import http.server
+        import threading
+        calls, fake = [], self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+                method = self.path.rsplit("/", 1)[-1]
+                calls.append((self.path, body))
+                status, out = fake.reply(method, body)
+                data = json.dumps(out).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *a):
+                pass
+
+        self.reply, self.calls = reply, calls
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def methods(self):
+        return [path.rsplit("/", 1)[-1] for path, _ in self.calls]
+
+
+class Telegram(unittest.TestCase):
+    """examples/telegram.py: the notify command (send) and the reader of taps and replies (serve)."""
+
+    SCRIPT = REPO / "examples" / "telegram.py"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        (self.home / "telegram.env").write_text('TELEGRAM_BOT_TOKEN=111:abc\nTELEGRAM_CHAT_ID="42"\n')
+        self.updates = []
+        self.api = FakeTelegram(self.reply)
+        self.env = dict(os.environ, AGENT_REMINDER_HOME=str(self.home), TELEGRAM_API=self.api.url)
+
+    def tearDown(self):
+        self.api.close()
+        self.tmp.cleanup()
+
+    def reply(self, method, body):
+        if method == "sendMessage" and body.get("parse_mode") and "<broken" in body["text"]:
+            return 400, {"ok": False, "error_code": 400, "description": "Bad Request: can't parse entities"}
+        if method == "getUpdates":
+            if not self.updates:
+                time.sleep(0.2)
+            return 200, {"ok": True, "result": [self.updates.pop(0)] if self.updates else []}
+        return 200, {"ok": True, "result": True}
+
+    def send(self, *argv):
+        return subprocess.run([sys.executable, str(self.SCRIPT), *argv], capture_output=True, text=True, env=self.env, timeout=30)
+
+    def test_send_to_the_chat_in_telegram_env(self):
+        self.assertEqual(self.send("--html", "<b>AR1</b> done").returncode, 0)
+        ((path, body),) = self.api.calls
+        self.assertEqual(path, "/bot111:abc/sendMessage")
+        self.assertEqual((body["chat_id"], body["text"], body["parse_mode"]), (42, "<b>AR1</b> done", "HTML"))
+        self.assertNotIn("reply_markup", body)
+
+    def test_html_telegram_refuses_goes_out_plain(self):
+        self.assertEqual(self.send("--html", "<broken>a &amp; b").returncode, 0)
+        self.assertEqual([b.get("parse_mode") for _, b in self.api.calls], ["HTML", None])
+        self.assertEqual(self.api.calls[1][1]["text"], "a & b")
+
+    def test_buttons_only_while_serve_reads_the_taps(self):
+        buttons = json.dumps([[{"text": "Allow", "callback_data": "ar:AR1:allow"}]])
+        r = self.send("--html", "x", "--buttons", buttons)
+        self.assertEqual(r.returncode, 2)                                  # nobody would receive the tap
+        self.assertIn("serve", r.stderr)
+        self.assertEqual(self.api.calls, [])
+        (self.home / "telegram-serve.alive").write_text("")
+        self.assertEqual(self.send("--html", "x", "--buttons", buttons).returncode, 0)
+        self.assertEqual(self.api.calls[0][1]["reply_markup"], {"inline_keyboard": json.loads(buttons)})
+        self.assertEqual(self.send("--html").returncode, 2)
+
+    def handle(self, update, rc=0, out="AR1: allowed"):
+        """telegram.handle with a fake bot and a fake reminder.py: what it ran, what it sent."""
+        tg = load_example()
+        tg.log = lambda msg: None
+        ran, sent = [], []
+
+        class Bot:
+            chat = 42
+
+            def call(self, method, params, timeout=30):
+                sent.append((method, params))
+
+            def send(self, text, buttons=None):
+                sent.append(("sendMessage", {"text": text}))
+
+        tg.handle(Bot(), update, lambda *a: ran.append(list(a)) or (rc, out))
+        return ran, sent
+
+    @staticmethod
+    def tap(data, sender=42):
+        keyboard = [[{"text": "✅ Allow", "callback_data": "ar:AR1:allow"}, {"text": "⛔ Deny", "callback_data": "ar:AR1:deny"}]]
+        return {"update_id": 1, "callback_query": {"id": "c1", "from": {"id": sender}, "data": data, "message": {
+            "message_id": 5, "chat": {"id": 42, "type": "private"}, "reply_markup": {"inline_keyboard": keyboard}}}}
+
+    @staticmethod
+    def message(text, sender=42, replied=None):
+        msg = {"message_id": 9, "from": {"id": sender}, "chat": {"id": sender}, "text": text}
+        if replied:
+            msg["reply_to_message"] = {"message_id": 5, "from": {"id": 1, "is_bot": True}, "text": replied}
+        return {"update_id": 2, "message": msg}
+
+    def test_tap_answers_and_leaves_only_the_pick(self):
+        ran, sent = self.handle(self.tap("ar:AR1:allow"))
+        self.assertEqual(ran, [["answer", "AR1", "--pick", "allow"]])
+        self.assertEqual(sent[0], ("answerCallbackQuery", {"callback_query_id": "c1", "text": "AR1: allowed"}))
+        self.assertEqual(sent[1][1]["reply_markup"], {"inline_keyboard": [[{"text": "✔ ✅ Allow", "callback_data": "ar:done"}]]})
+        ran, sent = self.handle(self.tap("ar:AR1:allow"), rc=3, out="AR1 is not waiting")   # too late: buttons go
+        self.assertEqual(sent[1][1]["reply_markup"], {"inline_keyboard": []})
+
+    def test_only_you(self):
+        for update in (self.tap("ar:AR1:allow", sender=7), self.message("/away", sender=7)):
+            self.assertEqual(self.handle(update), ([], []))
+
+    def test_reply_commands_and_help(self):
+        self.assertEqual(self.handle(self.message("dùng Postgres", replied="❓ AR2.1 · DB\n• repo"))[0],
+                         [["answer", "AR2.1", "--text", "dùng Postgres"]])
+        self.assertEqual(self.handle(self.message("/away"))[0], [["away", "on"]])
+        self.assertEqual(self.handle(self.message("/back"))[0], [["away", "off"]])
+        self.assertEqual(self.handle(self.message("/done_AR7"))[0], [["done", "AR7", "--result", "OK: reported done from Telegram"]])
+        self.assertEqual(self.handle(self.message("/done ar7 0 crash"))[0], [["done", "AR7", "--result", "OK (Telegram): 0 crash"]])
+        ran, sent = self.handle(self.message("hello"))
+        self.assertEqual(ran, [])
+        self.assertIn("/away", sent[0][1]["text"])
+
+    def test_serve_reads_answers_and_marks_itself_alive(self):
+        """The real loop against the fake API and the real reminder.py: a tap on a code that is not waiting."""
+        import signal
+        self.updates.append(self.tap("ar:AR9:allow"))
+        p = subprocess.Popen([sys.executable, str(self.SCRIPT), "serve"], env=self.env,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            end = time.time() + 20
+            while time.time() < end and "editMessageReplyMarkup" not in self.api.methods():
+                time.sleep(0.1)
+            self.assertTrue((self.home / "telegram-serve.alive").exists())
+            answer = next(b for path, b in self.api.calls if path.endswith("/answerCallbackQuery"))
+            self.assertIn("AR9 is not waiting for an answer from Telegram", answer["text"])
+            self.assertEqual(self.api.methods()[0], "setMyCommands")
+        finally:
+            p.send_signal(signal.SIGTERM)
+            p.communicate(timeout=10)
+        self.assertFalse((self.home / "telegram-serve.alive").exists())   # gone at once: no buttons sent after
+
+
+def load_example():
+    spec = importlib.util.spec_from_file_location("agent_reminder_telegram", REPO / "examples" / "telegram.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 if __name__ == "__main__":

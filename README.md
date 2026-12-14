@@ -88,32 +88,29 @@ How the skill behaves in a session (the digest, the Run / Snooze / Drop question
 
 A conversation is waiting when its last message ends with a question (a `?` outside code and URLs, or a request such as "want me to…"), when an `AskUserQuestion` box is open, or when a permission prompt is showing. It stops waiting when you type, answer the box, or end the session. Waiting for more than 48 hours is forgotten. Hooks skip unattended runs (`claude -p`), tell scheduled tasks to ignore the start-of-session block, and never block a session: errors go to `~/.claude-agent-reminder/hook.log`.
 
-## Push notifications (optional)
+## Telegram: reminders on your phone, answers from it (optional)
 
-Without a notify command everything above still works; reminders just appear at the start of the next session. To get a message on your phone, give `setup` a script that is called as
+Without this everything above still works; reminders just appear at the start of the next session. To get them on your phone and answer from it:
 
-```
-<script> --html "<message>"
-```
+1. Create a bot with [@BotFather](https://t.me/BotFather) and send it any message, so it may write to you. Find your own user id (for example with [@userinfobot](https://t.me/userinfobot)).
+2. Create `~/.claude-agent-reminder/telegram.env` and `chmod 600` it:
+   ```
+   TELEGRAM_BOT_TOKEN=123456:ABC...
+   TELEGRAM_CHAT_ID=123456789
+   ```
+3. Run `./install.sh setup --telegram`.
 
-with a Telegram-flavoured HTML message, and exits 0 when the message was sent:
+That starts two launchd jobs. One checks every 5 minutes and sends reminders through [examples/telegram.py](examples/telegram.py). The other keeps `telegram.py serve` running: it receives your taps and replies (only from `TELEGRAM_CHAT_ID`) and handles `/away`, `/back` and `/done AR7`. Telegram gives a bot's messages to one reader only, so use a bot that no other program reads. `./install.sh setup --no-telegram` stops both jobs.
 
-```bash
-./install.sh setup --notify-cmd /path/to/script    # starts a launchd job that checks every 5 minutes
-./install.sh setup --no-telegram                    # forget the script, stop the job
-```
+Timing: a waiting conversation is reminded after 15 minutes, then 1 hour, then 4 hours (at most three times, at least 30 minutes apart), merged into one message. A due task is reminded once. `reminder.py notify --dry-run` prints the message without sending it. Each message has a tappable `/done_AR7` line that closes the item.
 
-[examples/notify-telegram.sh](examples/notify-telegram.sh) is a ready-made script for the Telegram Bot API. It reads `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` from `~/.claude-agent-reminder/telegram.env` (create it with `chmod 600`).
-
-Timing: a waiting conversation is reminded after 15 minutes, then 1 hour, then 4 hours (at most three times, at least 30 minutes apart), merged into one message. A due task is reminded once. `reminder.py notify --dry-run` prints the message without sending it.
-
-The message contains a clickable `/done_AR7` line. It only does something if your bot receives that command and runs `reminder.py done AR7 --result "…"`; the path of `reminder.py` is stored under the `script` key of `~/.claude-agent-reminder/config.json`. Without such a bot, close items by telling Claude "AR7 done".
+**Your own channel instead.** `./install.sh setup --notify-cmd /path/to/script` sends reminders through any script called as `<script> --html "<Telegram-flavoured HTML message>"` that exits 0 when the message was sent. To make `/done_AR7` work there, your bot runs `reminder.py done AR7 --result "…"`; the path of `reminder.py` is under the `script` key of `~/.claude-agent-reminder/config.json`. Without such a bot, close items by telling Claude "AR7 done".
 
 You can also give one repository its own channel with `~/.claude-agent-reminder/routes.json` (see section 7 of `references/operations.md`).
 
 ## Answer from your phone (away mode)
 
-Away mode lets you answer a permission prompt, an `AskUserQuestion` box, or a question Claude ends its reply with, from Telegram instead of the terminal. It needs a notify command **and a bot that receives button taps** (see "Bot side" below); the example script cannot receive taps, so with it away mode falls back to the terminal at once.
+Away mode lets you answer a permission prompt, an `AskUserQuestion` box, or a question Claude ends its reply with, from Telegram instead of the terminal. It works out of the box with `setup --telegram`. With your own notify command, your bot has to receive the taps (see "Bot side" below). When nothing reads the taps, the message is not sent and the terminal asks at once.
 
 ```bash
 ~/.claude/skills/agent-reminder/scripts/reminder.py away on     # or /away in your bot
@@ -141,9 +138,9 @@ Exit 0 prints a one-line confirmation, exit 3 means the code no longer takes an 
 
 ## Privacy
 
-Everything stays on your machine, in `~/.claude-agent-reminder/`: `tasks.json`, `waiting.json` (session id, working directory, repository name, conversation title and the last question), `archive.jsonl`, `hook.log`, `notify.log`, `config.json`, `routes.json`, `away.json` (present while away mode is on). Tasks hold whatever the agent writes in `--context`; the skill tells it never to write secrets.
+Everything stays on your machine, in `~/.claude-agent-reminder/`: `tasks.json`, `waiting.json` (session id, working directory, repository name, conversation title and the last question), `archive.jsonl`, `hook.log`, `notify.log`, `config.json`, `routes.json`, `away.json` (present while away mode is on), `telegram.env`, `telegram-serve.log`. Tasks hold whatever the agent writes in `--context`; the skill tells it never to write secrets.
 
-The only thing that leaves the machine is the push message, and only if you configured a notify command. It contains conversation titles, repository names and the text of the questions; in away mode also the command, file path or other input of each permission request. With the Telegram example, that goes to Telegram's servers.
+The only thing that leaves the machine is the push message, and only if you configured a notify command. It contains conversation titles, repository names and the text of the questions; in away mode also the command, file path or other input of each permission request. With `setup --telegram` that goes to Telegram's servers, and `telegram.py serve` reads the messages you send to your bot.
 
 ## Environment variables
 
@@ -158,10 +155,10 @@ The only thing that leaves the machine is the push message, and only if you conf
 ## Repository layout
 
 ```
-install.sh                         install, uninstall, status, log
+install.sh                         setup, uninstall, status, log, update
 skills/agent-reminder/             SKILL.md, references/operations.md, scripts/reminder.py (hooks, CLI, notify), scripts/install.py
 agents/agent-reminder-manager.md   read-only agent that prechecks due tasks before you approve them
-examples/notify-telegram.sh        example notify command
+examples/telegram.py               Telegram: the notify command (send) and the reader of your answers (serve)
 tests/test_agent_reminder.py       unit tests
 ```
 

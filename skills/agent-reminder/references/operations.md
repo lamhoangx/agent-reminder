@@ -5,13 +5,16 @@ Contents: 1. Install · 2. Store and logs · 3. Hooks · 4. Tracking waiting con
 6. Push reminders · 7. Per-repo channels · 8. Environment variables · 9. Tests
 ## 1. Install
 - At the root of the agent-reminder repo run `./install.sh setup` (remove: `uninstall`, view: `status`, reminder logs: `log`).
-  It symlinks the skill and the agent into `$CLAUDE_CONFIG_DIR` (default `~/.claude`), adds 7 hooks to `settings.json`
+  It symlinks the skill and the agent into `$CLAUDE_CONFIG_DIR` (default `~/.claude`), adds 8 hooks to `settings.json`
   (the previous file is saved as `settings.json.bak-agent-reminder`), and adds a rule block between the markers
   `agent-reminder:start / end` to `CLAUDE.md`. Safe to run any number of times. Open sessions must be restarted to get the hooks.
-- Push messages to the phone are optional. `./install.sh setup --notify-cmd <script>` starts launchd (every 5 minutes), sends
+- Telegram, optional: with `~/.claude-agent-reminder/telegram.env` (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` = the user's own
+  id), `./install.sh setup --telegram` sets `notify_cmd` to `examples/telegram.py` and `telegram_serve: true` in config.json,
+  and starts a second launchd job `local.agent-reminder-telegram` (KeepAlive) running `telegram.py serve` (section 6).
+- Your own channel instead: `./install.sh setup --notify-cmd <script>` starts launchd (every 5 minutes), sends
   through `<script> --html "<message>"` (Telegram HTML, exit 0 = sent) and remembers the command in
-  `~/.claude-agent-reminder/config.json` (key `notify_cmd`). A plain `setup` keeps it; `setup --no-telegram` forgets it and
-  stops launchd. Without a notify command, follow-up tasks still show at the start of a new session, just no messages.
+  `~/.claude-agent-reminder/config.json` (key `notify_cmd`) and drops `telegram_serve`. A plain `setup` keeps both;
+  `setup --no-telegram` forgets them and stops both jobs. Without a notify command, follow-up tasks still show at the start of a new session, just no messages.
 - Update from GitHub: `./install.sh update` (fast-forward only; refuses local changes or local commits; then runs `setup`
   again with the new `install.py` in a new process, only if the skill is installed from this clone). `update --check` only
   lists the new commits.
@@ -78,7 +81,7 @@ A task `running` for more than 6 hours counts as stuck and is offered again. A t
   `updatedPermissions` = the request's `permission_suggestions` that add allow rules or folders (`always_options`; `setMode`,
   e.g. acceptEdits for the session, is left out); the button only shows when there is one; AskUserQuestion → `permissionDecision:
   allow` + `updatedInput` = the original input + `answers {question: label(s) or text}`, so the box never opens. The wait is
-  removed once answered. No answer after `AWAY_WAIT_MIN` (240), `away off`, a send that fails (the example script refuses
+  removed once answered. No answer after `AWAY_WAIT_MIN` (240), `away off`, a send that fails (`telegram.py` refuses
   `--buttons` on purpose), or a newer ask of the same session: no output, `remote` is dropped and it stays an ordinary wait.
   `remind_waiting` skips waits with `remote` (the ask already went out). `UserPromptSubmit` in an attended, non-scheduled
   session removes `away.json`: someone is at a keyboard. `answer` exits 3 when the code takes no answer; the bot then treats a
@@ -119,6 +122,14 @@ scheduled run to ignore the session-start block. A scheduled run that stops to a
   to do at the end of each part; a clickable `/done_AR…` line. Content always goes through `html.escape`. The layout lives in
   `tg_message()`.
 - Preview the message without sending it: `reminder.py notify --dry-run`.
+- `examples/telegram.py` (stdlib): `--html <msg> [--buttons <json>]` sends to `TELEGRAM_CHAT_ID` (Telegram refuses the HTML:
+  sent again as plain text). `serve` long-polls `getUpdates` (taps and messages), accepts only updates whose sender and chat
+  are `TELEGRAM_CHAT_ID`, and runs `reminder.py` (the `script` of config.json): a tap `ar:<code>:<pick>` → `answer --pick`
+  (then only the picked button stays, or none on exit 3), a reply to a message holding an AR code → `answer --text`,
+  `/away` `/back` → `away on|off`, `/done AR7` or `/done_AR7` → `done`. After every successful read it touches
+  `telegram-serve.alive`, and removes it on SIGTERM; `--buttons` is refused (exit 2) unless that file is under 120 s old, so
+  away mode never waits on a tap nobody reads. 409 from `getUpdates` = another program reads this bot: logged, retried
+  every 30 s. Log: `telegram-serve.log` (`install.sh log`).
 ## 7. Per-repo channels (optional)
 `~/.claude-agent-reminder/routes.json` = `[{"name", "cwd", "cmd", "waits"?}]`.
 - A follow-up task whose `where` is inside `cwd` goes to `cmd`, with JSON `{"tasks": [{id, code, title, due, late}]}` on stdin.
