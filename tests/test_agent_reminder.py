@@ -7,6 +7,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import re
 import os
 import subprocess
 import sys
@@ -329,6 +330,7 @@ class Codes(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.env = dict(os.environ, AGENT_REMINDER_HOME=self.tmp.name, AGENT_REMINDER_FORCE="1",
+                        CLAUDE_CODE_SESSION_ID="", CLAUDE_CONFIG_DIR=self.tmp.name,   # not the session running the tests
                         AGENT_REMINDER_NOTIFY_CMD="/bin/echo")
 
     def tearDown(self):
@@ -351,7 +353,7 @@ class Codes(unittest.TestCase):
             self.assertTrue(self.run_r("show", form).stdout.startswith("AR1 một"), form)
         self.assertEqual(json.loads(self.run_r("show", "1", "--json").stdout)[0]["code"], "AR1")
         self.assertIn("AR1 → done: một", self.run_r("done", "ar1", "--result", "OK").stdout)
-        self.assertIn("AR1 is already done", self.run_r("done", "AR1", "--result", "OK", ok=False).stderr)
+        self.assertIn("AR1 (một) is already done", self.run_r("done", "AR1", "--result", "OK", ok=False).stderr)
         self.assertIn("invalid task code", self.run_r("done", "X1", "--result", "OK", ok=False).stderr)
 
     def test_english_due_words_and_output(self):
@@ -377,12 +379,12 @@ class Codes(unittest.TestCase):
         self.ask("bbbb2222", "Xong rồi.")                                             # no question: not waiting
         w = json.loads(Path(self.tmp.name, "waiting.json").read_text())
         self.assertNotIn("code_id", w["sessions"]["aaaa1111"])                       # not shown yet: no code
-        self.assertIn("AR2 · ", self.run_r("waiting").stdout)                        # shown: gets AR2
+        self.assertIn("AR2 (Conversation aaaa1111) · ", self.run_r("waiting").stdout)  # shown: gets AR2, with its name
         self.ask("aaaa1111", "Hay để mai push?")                                      # still waiting: keeps its code
-        self.assertIn("AR2 · ", self.run_r("waiting").stdout)
+        self.assertIn("AR2 (Conversation aaaa1111) · ", self.run_r("waiting").stdout)
         self.assertIn("AR3", self.run_r("add", "--title", "sau", "--due", "+1h", "--run", "x").stdout)
         self.assertIn("conversation waiting for you", self.run_r("snooze", "AR2", "--due", "+1h", ok=False).stderr)
-        self.assertIn("stopped reminding conversation", self.run_r("done", "AR2", "--result", "đã trả lời").stdout)
+        self.assertIn("AR2 (Conversation aaaa1111) → stopped reminding this conversation", self.run_r("done", "AR2", "--result", "đã trả lời").stdout)
         self.assertIn("no conversation is waiting", self.run_r("waiting").stdout)
 
     def test_relayed_wait_is_not_this_sessions_question(self):
@@ -450,7 +452,7 @@ class Codes(unittest.TestCase):
         """User 13/12: a conversation asking about AR35 must not get a new code (AR36 duplicated AR35)."""
         self.run_r("add", "--title", "sửa ngay_bang", "--due", "+1h", "--run", "x")    # AR1
         self.ask("aaaa1111", "Sửa luôn hay đợi AR1?")
-        self.assertIn("AR1 (task) · ", self.run_r("waiting").stdout)
+        self.assertIn("AR1 (Conversation aaaa1111) (task) · ", self.run_r("waiting").stdout)
         entry = json.loads(Path(self.tmp.name, "waiting.json").read_text())["sessions"]["aaaa1111"]
         self.assertEqual((entry.get("about_task"), entry.get("code_id")), (1, None))
         self.assertIn("AR2", self.run_r("add", "--title", "khác", "--due", "+1h", "--run", "x").stdout)   # no code used up
@@ -494,12 +496,12 @@ class Codes(unittest.TestCase):
         start = self.run_r("hook", stdin=json.dumps({"session_id": "cccc3333", "source": "startup",
                                                       "cwd": self.tmp.name})).stdout
         ctx = json.loads(start)["hookSpecificOutput"]["additionalContext"]
-        self.assertEqual(ctx.count("AR1 (task)"), 1, ctx)
+        self.assertEqual(len(re.findall(r"AR1 \(Conversation \w+\) \(task\)", ctx)), 1, ctx)
         self.assertNotIn("Follow-up tasks due", ctx)
         (t,) = json.loads(Path(self.tmp.name, "tasks.json").read_text())["tasks"]
         self.assertFalse(t.get("offers"))
         tg_out = self.run_r("notify", "--dry-run").stdout
-        self.assertEqual(tg_out.count("<b>AR1 · "), 1, tg_out)
+        self.assertEqual(tg_out.count("<b>AR1 ("), 1, tg_out)
         self.assertIn("Task AR1 finished: tap /done_AR1", tg_out)
         self.assertNotIn("Follow-up tasks due", tg_out)
 
@@ -552,6 +554,24 @@ class Codes(unittest.TestCase):
                                               "message": "Claude needs your permission to use Bash"}))
         e = json.loads(Path(self.tmp.name, "waiting.json").read_text())["sessions"]["eeee5555"]
         self.assertEqual((e["kind"], e["text"]), ("permission", "Claude needs your permission to use Bash"))
+
+    def test_task_code_carries_the_conversation_name(self):
+        """A bare AR7 does not say which work it is: every place the user sees it adds the conversation that
+        recorded it, read again each time (a rename shows up)."""
+        tr = Path(self.tmp.name, "projects", "-my-app", "ffff6666-0000.jsonl")
+        tr.parent.mkdir(parents=True)
+        tr.write_text(json.dumps({"type": "ai-title", "aiTitle": "Fix login crash"}) + "\n")
+        self.env.update(CLAUDE_CODE_SESSION_ID="ffff6666-0000")
+        self.assertIn("Recorded follow-up task AR1 (Fix login crash), due",
+                      self.run_r("add", "--title", "re-check crashes", "--due", "now", "--run", "x").stdout)
+        self.env.update(CLAUDE_CODE_SESSION_ID="")
+        with tr.open("a") as f:
+            f.write(json.dumps({"type": "custom-title", "customTitle": "Login crash 3.2.0"}) + "\n")
+        self.assertTrue(self.run_r("list").stdout.startswith("AR1 (Login crash 3.2.0) re-check crashes (due "))
+        self.assertEqual(json.loads(self.run_r("show", "AR1", "--json").stdout)[0]["conversation"], "Login crash 3.2.0")
+        self.assertIn("<b>AR1 (Login crash 3.2.0) · re-check crashes</b>", self.run_r("notify", "--dry-run").stdout)
+        self.assertIn("AR1 (Login crash 3.2.0) snoozed until", self.run_r("snooze", "AR1", "--due", "+1h").stdout)
+        self.assertIn("AR1 (Login crash 3.2.0) → done: re-check crashes", self.run_r("done", "AR1", "--result", "0").stdout)
 
     def test_clear_waiting_by_code(self):
         self.ask("cccc3333", "Chọn A hay B?")
@@ -638,6 +658,7 @@ class Away(unittest.TestCase):
                         '>> "$AGENT_REMINDER_HOME/sent.jsonl"\n')
         send.chmod(0o755)
         self.env = dict(os.environ, AGENT_REMINDER_HOME=str(self.home), AGENT_REMINDER_FORCE="1",
+                        CLAUDE_CODE_SESSION_ID="", CLAUDE_CONFIG_DIR=str(self.home),
                         AGENT_REMINDER_NOTIFY_CMD=str(send))
         self.procs = []
 
@@ -689,7 +710,7 @@ class Away(unittest.TestCase):
         self.assertIn("git push origin main", argv[1])
         self.assertIn("AR1", argv[1])
         self.assertEqual([b["callback_data"] for b in json.loads(argv[3])[0]], ["ar:AR1:allow", "ar:AR1:deny"])
-        self.assertIn("AR1: allowed", self.run_r("answer", "AR1", "--pick", "allow").stdout)
+        self.assertIn("AR1 (Conversation aaaa1111): allowed", self.run_r("answer", "AR1", "--pick", "allow").stdout)
         self.assertEqual(self.finish(p), {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
                                                                  "decision": {"behavior": "allow"}}})
         self.assertEqual(json.loads((self.home / "waiting.json").read_text())["sessions"], {})
@@ -739,7 +760,7 @@ class Away(unittest.TestCase):
         self.run_r("answer", "AR1.2", "--text", "1, 3")                  # multiSelect: several numbers
         self.assertIsNone(p.poll())                                       # still waits for question 1
         self.run_r("answer", "AR1.1", "--text", "1,2", status=2)          # single choice: one number only
-        self.assertIn("AR1.1: Postgres", self.run_r("answer", "AR1.1", "--pick", "1").stdout)
+        self.assertIn("AR1.1 (Conversation aaaa1111): Postgres", self.run_r("answer", "AR1.1", "--pick", "1").stdout)
         out = self.finish(p)["hookSpecificOutput"]
         self.assertEqual(out["permissionDecision"], "allow")
         self.assertEqual(out["updatedInput"]["questions"], self.QUESTION["questions"])
@@ -754,7 +775,7 @@ class Away(unittest.TestCase):
         self.assertIn("❓ <b>Push lên main luôn không?</b>", argv[1])
         self.assertEqual([b["callback_data"] for b in json.loads(argv[3])[0]], ["ar:AR1:yes", "ar:AR1:no"])
         self.run_r("answer", "AR1", "--pick", "allow", status=2)        # not a permission
-        self.assertIn("AR1: push lên nhánh release", self.run_r("answer", "AR1", "--text", "push lên nhánh release").stdout)
+        self.assertIn("AR1 (Conversation aaaa1111): push lên nhánh release", self.run_r("answer", "AR1", "--text", "push lên nhánh release").stdout)
         out = self.finish(p)
         self.assertEqual(out["decision"], "block")
         self.assertTrue(out["reason"].endswith("from their phone: push lên nhánh release"))
@@ -856,7 +877,8 @@ class Telegram(unittest.TestCase):
         (self.home / "telegram.env").write_text('TELEGRAM_BOT_TOKEN=111:abc\nTELEGRAM_CHAT_ID="42"\n')
         self.updates = []
         self.api = FakeTelegram(self.reply)
-        self.env = dict(os.environ, AGENT_REMINDER_HOME=str(self.home), TELEGRAM_API=self.api.url)
+        self.env = dict(os.environ, AGENT_REMINDER_HOME=str(self.home), TELEGRAM_API=self.api.url,
+                        CLAUDE_CODE_SESSION_ID="", CLAUDE_CONFIG_DIR=str(self.home))
 
     def tearDown(self):
         self.api.close()

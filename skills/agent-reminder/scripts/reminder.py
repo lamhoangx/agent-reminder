@@ -20,6 +20,7 @@ import argparse
 import contextlib
 import datetime as dt
 import fcntl
+import glob
 import html
 import json
 import os
@@ -309,7 +310,7 @@ def line(t, ref=None):
     where = (t.get("origin") or {}).get("repo") or os.path.basename((t.get("origin") or {}).get("cwd") or "") or "?"
     timing = "due %s, %s" % (when(t["due"], ref), lateness(t, ref)) if t["status"] in OPEN \
         else "closed %s" % when(t.get("closed_at") or t["due"], ref)
-    return "%s %s (%s; %s)%s" % (code(t["id"]), t["title"], timing, where, tag)
+    return "%s %s (%s; %s)%s" % (task_label(t, titled=True), t["title"], timing, where, tag)
 
 
 def detail(t):
@@ -331,7 +332,7 @@ def detail(t):
 
 def emit(tasks, as_json, fmt=line, empty="(no follow-up tasks)"):
     if as_json:
-        print(json.dumps([dict(t, code=code(t["id"])) for t in tasks], ensure_ascii=False, indent=1))
+        print(json.dumps([dict(t, code=code(t["id"]), conversation=task_conv(t)) for t in tasks], ensure_ascii=False, indent=1))
     elif not tasks:
         print(empty)
     else:
@@ -347,6 +348,9 @@ def cmd_add(a):
         die(str(e))
     cwd = os.path.abspath(a.cwd or os.getcwd())
     origin = {"session": session_id(), "cwd": cwd}
+    tr = transcript_of(origin["session"])
+    if tr:
+        origin.update(transcript=tr, title=session_title(tr))
     origin.update(git_origin(cwd))
     with store(write=True) as data:
         t = {"id": take_id(data), "title": a.title.strip(), "due": due.isoformat(),
@@ -355,7 +359,7 @@ def cmd_add(a):
         t = {k: v for k, v in t.items() if v not in (None, "")}
         log_event(t, "created")
         data["tasks"].append(t)
-    print("Recorded follow-up task %s, due %s (%s)." % (code(t["id"]), when(due), due.strftime("%Y-%m-%d %H:%M")))
+    print("Recorded follow-up task %s, due %s (%s)." % (task_label(t), when(due), due.strftime("%Y-%m-%d %H:%M")))
 
 
 def cmd_list(a):
@@ -394,13 +398,13 @@ def cmd_claim(a):
         t = find(data, a.id)
         if t["status"] == "running" and not is_stale(t) and (t.get("claimed") or {}).get("session") != sid:
             c = t["claimed"]
-            die("%s is running in session %s since %s" % (code(t["id"]), c.get("session"), when(c["at"])))
+            die("%s is running in session %s since %s" % (task_label(t), c.get("session"), when(c["at"])))
         if t["status"] not in OPEN:
-            die("%s is already %s" % (code(t["id"]), t["status"]))
+            die("%s is already %s" % (task_label(t), t["status"]))
         t["status"] = "running"
         t["claimed"] = {"session": sid, "at": now().isoformat()}
         log_event(t, "claimed")
-    print("Claimed %s: %s" % (code(t["id"]), t["title"]))
+    print("Claimed %s: %s" % (task_label(t, titled=True), t["title"]))
 
 
 def drop_task_waits(tid, ev, text):
@@ -428,21 +432,21 @@ def close(a, status, ev):
                 e = w["sessions"].pop(sid)
                 save_json(WAITING, w)
                 hook_log("%s session=%s %s %s: %s" % (ev, sid[:8], code(tid), "stop reminding", (text or "")[:80]))
-                print("%s → stopped reminding conversation \"%s\" (%s)." % (code(tid), conv_name(e), e.get("repo") or "?"))
+                print("%s → stopped reminding this conversation (%s)." % (wait_label(e), e.get("repo") or "?"))
                 return
         t = find(data, a.id)
         asking = drop_task_waits(tid, ev, text)   # the task is settled: its question is moot
         if t["status"] not in OPEN:
             if asking:
-                print("%s is already %s → stopped reminding the conversations asking about it: %s." % (code(tid), t["status"], ", ".join(asking)))
+                print("%s is already %s → stopped reminding the conversations asking about it: %s." % (task_label(t), t["status"], ", ".join(asking)))
                 return
-            die("%s is already %s" % (code(t["id"]), t["status"]))
+            die("%s is already %s" % (task_label(t), t["status"]))
         t["status"] = status
         t["closed_at"] = now().isoformat()
         if status == "done":
             t["result"] = text
         log_event(t, ev, text)
-    print("%s → %s: %s" % (code(t["id"]), status, t["title"]))
+    print("%s → %s: %s" % (task_label(t, titled=True), status, t["title"]))
     if asking:
         print("Stopped reminding the conversations asking about this task: %s." % ", ".join(asking))
 
@@ -463,23 +467,23 @@ def cmd_snooze(a):
     with store(write=True) as data:
         t = find(data, a.id)
         if t["status"] not in OPEN:
-            die("%s is already %s" % (code(t["id"]), t["status"]))
+            die("%s is already %s" % (task_label(t), t["status"]))
         t.update(status="pending", due=due.isoformat())
         for key in ("claimed", "offers", "notified_at"):
             t.pop(key, None)
         log_event(t, "snoozed", a.note)
-    print("%s snoozed until %s." % (code(t["id"]), when(due)))
+    print("%s snoozed until %s." % (task_label(t), when(due)))
 
 
 def cmd_release(a):
     with store(write=True) as data:
         t = find(data, a.id)
         if t["status"] != "running":
-            die("%s is not running" % code(t["id"]))
+            die("%s is not running" % task_label(t))
         t["status"] = "pending"
         t.pop("claimed", None)
         log_event(t, "released", a.note)
-    print("%s released back to pending (due %s)." % (code(t["id"]), when(t["due"])))
+    print("%s released back to pending (due %s)." % (task_label(t), when(t["due"])))
 
 
 def cmd_note(a):
@@ -488,7 +492,7 @@ def cmd_note(a):
         t = find(data, a.id)
         t["last_check"] = {"at": now().isoformat(), "text": text}
         log_event(t, "note", text)
-    print("%s: noted." % code(t["id"]))
+    print("%s: noted." % task_label(t))
 
 
 def cmd_edit(a):
@@ -510,7 +514,7 @@ def cmd_edit(a):
         if not changed:
             die("nothing to edit")
         log_event(t, "edited", ",".join(changed))
-    print("%s: edited %s." % (code(t["id"]), ", ".join(changed)))
+    print("%s: edited %s." % (task_label(t), ", ".join(changed)))
 
 
 def cmd_where(a):
@@ -640,6 +644,48 @@ def conv_name(e):
     return e.get("title") or "Conversation %s" % e["session"][:8]
 
 
+# Every AR code the user sees carries a name, "AR7 (conversation name)": a bare AR7 does not say which work it is
+# (user 14/12/2026). A waiting conversation: its own name. A task: the conversation that recorded it, else its title.
+
+def config_dirs():
+    """Claude Code config dirs that may hold transcripts: this session's, the one the skill is installed in
+    (config.json `script` = <dir>/skills/agent-reminder/scripts/reminder.py; launchd runs notify without
+    CLAUDE_CONFIG_DIR), and the default ~/.claude."""
+    script = load_config().get("script") or ""
+    out = []
+    for d in (os.environ.get("CLAUDE_CONFIG_DIR"), script and os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.dirname(script)))), os.path.expanduser("~/.claude")):
+        if d and d not in out:
+            out.append(d)
+    return out
+
+
+def transcript_of(sid):
+    """The Claude Code transcript of session sid (<config dir>/projects/<project>/<sid>.jsonl), or None."""
+    for base in config_dirs() if sid else ():
+        hits = glob.glob(os.path.join(glob.escape(base), "projects", "*", glob.escape(sid) + ".jsonl"))
+        if hits:
+            return hits[0]
+    return None
+
+
+def task_conv(t):
+    """Name of the conversation that recorded task t, read again (it changes: late ai-title, user rename).
+    Tasks recorded before 14/12/2026 have no transcript: found again from their session id."""
+    o = t.get("origin") or {}
+    return session_title(o.get("transcript") or transcript_of(o.get("session"))) or o.get("title")
+
+
+def task_label(t, titled=False):
+    """AR7 (conversation name); without one, AR7 (title), or bare AR7 where the title follows anyway (titled)."""
+    name = task_conv(t) or (None if titled else t.get("title"))
+    return "%s (%s)" % (code(t["id"]), name) if name else code(t["id"])
+
+
+def wait_label(e):
+    return "%s (%s)" % (wait_code(e) or "AR?", conv_name(e))
+
+
 def still_waiting(e, ref):
     """No hook reports an answered permission prompt: a transcript written after it counts as answered."""
     if e.get("kind") != "permission" or not e.get("transcript"):
@@ -727,9 +773,8 @@ def wait_code(e):
 def wait_line(e, ref):
     kind = {"permission": "asked permission", "question": "asked"}.get(e.get("kind"), "waiting")
     tag = " (task)" if e.get("about_task") else ""
-    return "%s%s · \"%s\" · %s %s ago: %s" % (wait_code(e) + tag + " · " if wait_code(e) else "",
-                                            e.get("repo") or "?", conv_name(e), kind,
-                                            span(ref - parse_ts(e["since"])), e.get("text") or "")
+    return "%s%s · %s · %s %s ago: %s" % (wait_label(e) if wait_code(e) else "\"%s\"" % conv_name(e), tag,
+                                       e.get("repo") or "?", kind, span(ref - parse_ts(e["since"])), e.get("text") or "")
 
 
 # A Claude Desktop scheduled task starts like a session someone is at (same entrypoint, ATTENDED=1, and
@@ -950,7 +995,7 @@ def tg_message(waits, tasks, ref):
             kind = "asking permission to run a command" if e.get("kind") == "permission" else "asking you a question"
             c = wait_code(e) or "AR?"   # AR? only in notify --dry-run (no codes issued)
             out += ["",
-                    "💬 <b>%s · %s</b>" % (c, tg(conv_name(e))),
+                    "💬 <b>%s (%s)</b>" % (c, tg(conv_name(e))),
                     "• <code>%s</code> · %s" % (tg(e.get("repo") or "?"), kind),
                     "• Waiting %s · reminder %d/%d" % (span_words(ref - parse_ts(e["since"])),
                                                        len(e.get("reminded") or []) + 1, len(REMIND_AFTER_MIN)),
@@ -966,7 +1011,7 @@ def tg_message(waits, tasks, ref):
         for t in tasks[:8]:
             o = t.get("origin") or {}
             out += ["",
-                    "<b>%s · %s</b>" % (code(t["id"]), tg(t["title"])),
+                    "<b>%s · %s</b>" % (tg(task_label(t, titled=True)), tg(t["title"])),
                     "• <code>%s</code> · due %s" % (tg(o.get("repo") or os.path.basename(o.get("cwd") or "") or "?"),
                                                     when(t["due"], ref)),
                     "• %s" % late_words(t, ref),
@@ -1043,7 +1088,8 @@ def notify_routed(tasks, waits, ref, dry_run):
     sent_ids, sent_sids, errors = [], {}, []
     for r, kind, items in jobs:
         if kind == "tasks":
-            payload = {"tasks": [{"id": t["id"], "code": code(t["id"]), "title": t["title"], "due": when(t["due"], ref),
+            payload = {"tasks": [{"id": t["id"], "code": code(t["id"]), "title": t["title"], "conversation": task_conv(t),
+                                  "due": when(t["due"], ref),
                                   "late": late_words(t, ref)} for t in items]}
             ids, sids = [t["id"] for t in items], {}
         else:
@@ -1188,7 +1234,7 @@ def remote_messages(e):
     Button data is ar:<target>:<pick>; a reply to the message answers with text (the bot finds the target
     as the first AR code of the message)."""
     c, r = code(e["code_id"]), e["remote"]
-    head = lambda tag, icon: "%s <b>%s · %s</b>\n• <code>%s</code>" % (icon, tag, tg(conv_name(e)), tg(e.get("repo") or "?"))
+    head = lambda tag, icon: "%s <b>%s (%s)</b>\n• <code>%s</code>" % (icon, tag, tg(conv_name(e)), tg(e.get("repo") or "?"))
     if r.get("reply"):
         tail = r.get("message") or ""
         text = "\n".join([head(c, "💬") + " · asks you",
@@ -1288,13 +1334,14 @@ def cmd_answer(a):
         sid = waiting_by_code(w, n)
         e = w["sessions"][sid] if sid else {}
         r = remote_live(e) and e["remote"]
+        here = wait_label(dict(e, code_id=n)) if e else code(n)
         if not r:
             die("%s is not waiting for an answer from Telegram (already answered, timed out or closed): "
-                "answer it in its terminal" % code(n), status=3)
+                "answer it in its terminal" % here, status=3)
         if r.get("reply"):
             said = text or {"yes": "Yes.", "no": "No."}.get(a.pick or "")
             if not said:
-                die("%s takes a text reply, or yes / no" % code(n))
+                die("%s takes a text reply, or yes / no" % here)
             r["answer"] = said
         elif e["kind"] == "permission":
             if text:
@@ -1308,11 +1355,11 @@ def cmd_answer(a):
                 r["answer"] = {"behavior": "allow", "updatedPermissions": r["always"]}
                 said = "allowed, and from now on: " + always_words(r["always"])
             else:
-                die("%s asks for permission: allow%s or deny, or a text reply" % (code(n), ", always" if r.get("always") else ""))
+                die("%s asks for permission: allow%s or deny, or a text reply" % (here, ", always" if r.get("always") else ""))
         else:
             qs = r["input"]["questions"]
             if not 0 <= qi < len(qs):
-                die("%s has %d question(s)" % (code(n), len(qs)))
+                die("%s has %d question(s)" % (here, len(qs)))
             q, labels = qs[qi], [o.get("label", "") for o in qs[qi].get("options") or []]
             picks = a.pick or (text if re.fullmatch(r"\d+(\s*,\s*\d+)*", text) else None)
             if picks:
@@ -1328,7 +1375,7 @@ def cmd_answer(a):
             left = sum(str(i) not in r["answers"] for i in range(len(qs)))
             said += " · %d more question(s) to answer" % left if left else ""
         hook_log("answer %s session=%s: %s" % (a.target.upper(), sid[:8], said[:80]))
-    print("%s: %s" % (a.target.strip().upper().lstrip("#"), said))
+    print("%s (%s): %s" % (a.target.strip().upper().lstrip("#"), conv_name(e), said))
 
 
 def cmd_away(a):
@@ -1373,8 +1420,8 @@ def hook_text(fresh, recent, upcoming, waits, ref):
     if waits:
         rows.append("[agent-reminder] Other conversations stopped and are waiting for the user's decision (%d):" % len(waits))
         rows += ["- " + wait_line(e, ref) for e in waits[:5]]
-        rows.append("At the START of your first reply (not at the end), tell the user in exactly one line: the AR code, the names "
-                    "of those conversations and what each is asking, in a few words. "
+        rows.append("At the START of your first reply (not at the end), tell the user in exactly one line: each conversation as "
+                    "`AR12 (conversation name)` as written above, and what each is asking, in a few words. "
                     "Do not copy the whole question and do not end the line with a question mark: it is a notice, not a question "
                     "of this session (the hook will not track that line as a waiting question). "
                     "User says \"AR… done\": `/usr/bin/python3 {0} done AR… --result \"<user's words>\"`; \"stop reminding AR…\": "
@@ -1387,9 +1434,9 @@ def hook_text(fresh, recent, upcoming, waits, ref):
         rows += ["- " + line(t, ref) for t in fresh]
     if recent:
         rows.append("[agent-reminder] Already being asked about in another session (do not ask again here): %s."
-                    % ", ".join(code(t["id"]) for t in recent))
+                    % ", ".join(task_label(t) for t in recent))
     if upcoming:
-        rows.append("Coming up: %s." % "; ".join("%s %s" % (code(t["id"]), when(t["due"], ref)) for t in upcoming[:3]))
+        rows.append("Coming up: %s." % "; ".join("%s %s" % (task_label(t), when(t["due"], ref)) for t in upcoming[:3]))
     if fresh:
         ids = " ".join(code(t["id"]) for t in fresh)
         rows += [
@@ -1397,6 +1444,7 @@ def hook_text(fresh, recent, upcoming, waits, ref):
             "1. Call the Agent with subagent_type \"agent-reminder-manager\" (in the background if possible), prompt: \"Review follow-up tasks: %s\"." % ids,
             "   If there is no such agent: run `/usr/bin/python3 %s show %s` yourself and check as the agent would." % (SCRIPT, ids),
             "2. Keep doing what the user just asked as usual; do not make the user wait for this review.",
+            "Write each code to the user as listed above, `AR7 (conversation name)`, never a bare AR7.",
             "3. When the digest is back: ask for approval with AskUserQuestion, one question per task (at most 4): "
             "Run now / Snooze until <time> / Drop. Do not run any task before it is approved.",
             "When the user reports a code as done (\"AR7 done\", even a task not listed above): "

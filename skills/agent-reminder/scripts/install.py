@@ -64,7 +64,7 @@ BLOCK_START = BLOCK_START_PREFIX + " (written by install.sh setup, removed by un
 BLOCK_END = "<!-- agent-reminder:end -->"
 BLOCK = BLOCK_START + """
 # Agent reminders (skill agent-reminder)
-- When you finish something whose result can only be checked later (tomorrow's logs or numbers, a sync or rollout taking effect, CI / a build, the user trying it on a device): record a follow-up task with the `agent-reminder` skill, then tell the user in one line with the task code (AR…) and the due time.
+- When you finish something whose result can only be checked later (tomorrow's logs or numbers, a sync or rollout taking effect, CI / a build, the user trying it on a device): record a follow-up task with the `agent-reminder` skill, then tell the user in one line with the task code and its conversation name as the CLI prints it, `AR7 (name)`, and the due time. Never write a bare AR code to the user.
 - When the user says "check back this afternoon", "remind me tomorrow", "remember to verify": use `agent-reminder`, not `schedule` (cloud agent), unless the user explicitly wants a cloud agent to run it.
 - When the session-start context has an `[agent-reminder]` line: follow it (the `agent-reminder-manager` agent reviews, the user approves, only then run).
 - When you stop to wait for the user's decision (choose an approach, approve a push / rollout, answer a question): end with one clear question that has a `?`, so the hook recognizes it and can remind the user (on their phone, if push is set up) if they forget.

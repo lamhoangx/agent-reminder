@@ -120,6 +120,10 @@ scheduled run to ignore the session-start block. A scheduled run that stops to a
   time. A failed send is retried next run.
 - Sent through `notify_cmd` in `config.json` (or the variable `AGENT_REMINDER_NOTIFY_CMD`). Without one nothing is sent: tasks
   and conversations wait for the start of the next session.
+- Codes always carry a name: `AR7 (conversation name)` (`task_label`, `wait_label`). A task shows the conversation that recorded
+  it (`origin.transcript`, found under `$CLAUDE_CONFIG_DIR/projects/*/<session>.jsonl` at `add`, read again each time so a
+  rename shows), or its title when it was recorded outside a session; a waiting conversation shows its own name. Asked for
+  14/12/2026: a bare AR7 did not say which work it was.
 - The message is Telegram HTML (`<notify_cmd> --html`): a bold header with a count; one block per item with a bold name, `•`
   lines (repo in `<code>`, waiting time / due time, reminder number) and the question in a `<blockquote>`; a choice box
   (AskUserQuestion) has one blockquote per question with its options numbered (`choices` in the wait, also in the route

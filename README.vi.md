@@ -14,7 +14,7 @@ Hai thứ được nhắc:
    trả lời thì ghi nhớ nó. Phiên mới mở sẽ nhắc một dòng; nếu bật tin đẩy, một tin Telegram gộp sẽ tới sau 10 phút, 1 giờ,
    4 giờ; với hộp chọn, tin ghi cả các lựa chọn.
 
-Mỗi việc và mỗi conversation có một mã `AR7`. Báo xong ở đâu cũng được: nói "AR7 xong" trong bất kỳ conversation nào, hoặc
+Mỗi việc và mỗi conversation có một mã `AR7`, luôn kèm tên conversation: `AR7 (Sửa lỗi đăng nhập)`. Báo xong ở đâu cũng được: nói "AR7 xong" trong bất kỳ conversation nào, hoặc
 `reminder.py done AR7`.
 
 ## Cài

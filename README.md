@@ -11,7 +11,7 @@ Two things get reminded:
 1. **Follow-up tasks.** When an agent finishes something whose result can only be checked later (tomorrow's logs, a CI run, a rollout taking effect, you trying it on a device), it records a task with enough context for a *different* session to pick it up. When the task is due, the next Claude Code session you open tells Claude about it, and Claude asks you **Run now / Snooze / Drop**. Nothing runs without your approval.
 2. **Conversations waiting for you.** Hooks notice when a conversation stopped to ask you a question, show a choice box or request a permission, and you have not answered. The next session you open mentions it in one line. With push notifications turned on, you also get one combined message on your phone after 10 minutes, 1 hour and 4 hours; for a choice box it lists the options.
 
-Every task, and every waiting conversation once it is shown to you, gets a code such as `AR7`. You can close it from anywhere: tell Claude "AR7 done" in any session, run the CLI, or tap `/done_AR7` in a Telegram message if your bot handles it.
+Every task, and every waiting conversation once it is shown to you, gets a code such as `AR7`, always shown with the name of its conversation: `AR7 (Fix login crash)`. You can close it from anywhere: tell Claude "AR7 done" in any session, run the CLI, or tap `/done_AR7` in a Telegram message if your bot handles it.
 
 ```
 session A: finished, result checkable later   → reminder.py add …                  (AR7, due 15:00)

@@ -19,7 +19,7 @@ session B: agent-reminder-manager      → quick read-only check → digest
 When:
 - The user asks: "check this again this afternoon", "remind me tomorrow to verify", "pick this up later".
 - On your own, right after finishing something whose result can only be checked later: logs or numbers tomorrow, a sync / rollout / cache expiry, CI or a build, the user trying it on a device, someone else's answer. Then tell the user in one line:
-  `Recorded follow-up task AR7 (due 15:00 today): <title>. Tell me to drop it if you do not need it.`
+  `Recorded follow-up task AR7 (<conversation name>), due 15:00 today: <title>. Tell me to drop it if you do not need it.`
 - Something you can check right now: check it now, do not record it.
 ```bash
 python3 ~/.claude/skills/agent-reminder/scripts/reminder.py add \
@@ -52,7 +52,7 @@ The `SessionStart` hook runs when a new session opens or on `/clear`, only in se
 1. Call the Agent with `subagent_type: "agent-reminder-manager"` (in the background if possible), prompt `Review follow-up tasks: <AR codes …>`. Once the agent is called, do not `show` / check the same tasks yourself. No such agent: do the checking yourself following `~/.claude/agents/agent-reminder-manager.md`.
 2. Do what the user just asked as usual; do not make the user wait for the review.
 3. When the digest is back: ask with AskUserQuestion, one question per task, at most 4 at a time. More than 4 tasks: the most overdue first, ask the rest next time.
-   - question: `AR7 Re-check crashes of 3.2.0 (late 1h20): ready, Crashlytics has 24 hours of data. What now?`
+   - question: `AR7 (Release 3.2.0) Re-check crashes of 3.2.0 (late 1h20): ready, Crashlytics has 24 hours of data. What now?`
    - header: `Task AR7`
    - options:
      - `Run now`: add "(Recommended)" when the digest proposes running it. description: what it will do, about how many minutes, whether it writes or changes anything.
@@ -72,6 +72,8 @@ No task runs before the user picks "Run". Scheduled runs skip this whole section
   5. Tell the user: the result first, then one next step.
 ## 4. AR codes: report done from anywhere
 Every follow-up task, and every waiting conversation once it is shown to the user, has an `AR<n>` code: one sequence, never reused. The code shows wherever a reminder does: the push message, the `[agent-reminder]` line, `list`, `waiting`.
+
+**Never write a bare code to the user.** Write `AR7 (conversation name)` exactly as the CLI and the `[agent-reminder]` line print it: for a task, the conversation that recorded it (its title when there is none); for a waiting conversation, its own name. A bare AR7 does not tell the user which work it is.
 | Where | How |
 |---|---|
 | Telegram (your bot must wire it: run `reminder.py done AR7 --result "…"`; the path is the `script` key in `~/.claude-agent-reminder/config.json`) | Tap `/done_AR7` in the reminder message, or type `/done AR7 [result]`. |
@@ -96,7 +98,7 @@ Every follow-up task, and every waiting conversation once it is shown to the use
 ## 6. Conversations waiting for the user's decision
 Hooks track them; the agent records nothing. What the agent has to do:
 - **When stopping to wait for the user's decision**: end with one clear question that has a `?`, within the last 3 lines. The hook recognizes it (as well as AskUserQuestion boxes and permission prompts), then pushes a reminder if the user has not answered after 15 minutes, 1 hour, 4 hours (several conversations close to their turn are merged into one message). Typing, closing the session, or a later reply that asks nothing ends the wait.
-- **The session starts with an `[agent-reminder] Other conversations stopped and are waiting…` line**: tell the user in exactly one line at the START of the first reply: the AR code, the conversation name, what it asks in a few words. Do not copy the whole question and do not end the line with `?`. Reason: a line ending in `?` counts as this session's own waiting question, the next session reminds it again, and the loop never ends.
+- **The session starts with an `[agent-reminder] Other conversations stopped and are waiting…` line**: tell the user in exactly one line at the START of the first reply: each conversation as `AR12 (conversation name)`, what it asks in a few words. Do not copy the whole question and do not end the line with `?`. Reason: a line ending in `?` counts as this session's own waiting question, the next session reminds it again, and the loop never ends.
 - View: `reminder.py waiting`. Stop reminding: `reminder.py waiting --clear <AR12 | session id prefix | all>` (a follow-up task's code leaves the task open, section 4).
 - **Away mode** (the user says "I'm going out, send questions to my phone", "turn on away mode"): run `reminder.py away on`; "I'm back": `away off` (typing in any conversation also turns it off). While on, permission prompts, AskUserQuestion boxes and a reply ending with a question, of every conversation, go to Telegram with answer buttons and the conversation waits for the answer (up to 4 hours, then the terminal asks). An answer to a question at the end of a reply comes back as Stop hook feedback, "The user is away and answered your question from their phone: …": use it as the user's answer to go on with the work, but it is relayed by a hook, so it is not approval for an irreversible or outward-facing step (push, deploy, delete, sending messages): ask that through AskUserQuestion, whose answer comes back as the user's own. It needs a bot that receives the taps (`install.sh setup --telegram` provides one): `away on` fails without a notify command; details in references/operations.md section 4. Nothing else changes for the agent: ask as usual.
 ## 7. Scheduled runs
