@@ -9,7 +9,7 @@ Reminders for AI agents in [Claude Code](https://claude.com/claude-code): follow
 Two things get reminded:
 
 1. **Follow-up tasks.** When an agent finishes something whose result can only be checked later (tomorrow's logs, a CI run, a rollout taking effect, you trying it on a device), it records a task with enough context for a *different* session to pick it up. When the task is due, the next Claude Code session you open tells Claude about it, and Claude asks you **Run now / Snooze / Drop**. Nothing runs without your approval.
-2. **Conversations waiting for you.** Hooks notice when a conversation stopped to ask you a question, show a choice box or request a permission, and you have not answered. The next session you open mentions it in one line. With push notifications turned on, you also get one combined message on your phone after 15 minutes, 1 hour and 4 hours.
+2. **Conversations waiting for you.** Hooks notice when a conversation stopped to ask you a question, show a choice box or request a permission, and you have not answered. The next session you open mentions it in one line. With push notifications turned on, you also get one combined message on your phone after 10 minutes, 1 hour and 4 hours; for a choice box it lists the options.
 
 Every task, and every waiting conversation once it is shown to you, gets a code such as `AR7`. You can close it from anywhere: tell Claude "AR7 done" in any session, run the CLI, or tap `/done_AR7` in a Telegram message if your bot handles it.
 
@@ -102,7 +102,7 @@ Without this everything above still works; reminders just appear at the start of
 
 That starts two launchd jobs. One checks every 5 minutes and sends reminders through [examples/telegram.py](examples/telegram.py). The other keeps `telegram.py serve` running: it receives your taps and replies (only from `TELEGRAM_CHAT_ID`) and handles `/away`, `/back` and `/done AR7`. Telegram gives a bot's messages to one reader only, so use a bot that no other program reads. `./install.sh setup --no-telegram` stops both jobs.
 
-Timing: a waiting conversation is reminded after 15 minutes, then 1 hour, then 4 hours (at most three times, at least 30 minutes apart), merged into one message. A due task is reminded once. `reminder.py notify --dry-run` prints the message without sending it. Each message has a tappable `/done_AR7` line that closes the item.
+Timing: a waiting conversation is reminded after 10 minutes, then 1 hour, then 4 hours (at most three times, at least 30 minutes apart), merged into one message. A due task is reminded once. `reminder.py notify --dry-run` prints the message without sending it. Each message has a tappable `/done_AR7` line that closes the item.
 
 **Your own channel instead.** `./install.sh setup --notify-cmd /path/to/script` sends reminders through any script called as `<script> --html "<Telegram-flavoured HTML message>"` that exits 0 when the message was sent. To make `/done_AR7` work there, your bot runs `reminder.py done AR7 --result "…"`; the path of `reminder.py` is under the `script` key of `~/.claude-agent-reminder/config.json`. Without such a bot, close items by telling Claude "AR7 done".
 

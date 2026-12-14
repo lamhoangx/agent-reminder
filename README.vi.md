@@ -11,8 +11,8 @@ Hai thứ được nhắc:
 1. **Việc chờ.** Agent xong một việc mà kết quả chỉ kiểm được sau (log ngày mai, CI, rollout có hiệu lực, bạn thử trên máy)
    thì ghi lại, kèm đủ ngữ cảnh. Khi tới hạn, phiên Claude Code mới mở sẽ hiện việc đó và hỏi bạn **Chạy / Hoãn / Bỏ**.
 2. **Conversation đang chờ bạn.** Hook thấy một conversation dừng lại hỏi bạn (câu hỏi, hộp chọn, xin quyền) mà bạn chưa
-   trả lời thì ghi nhớ nó. Phiên mới mở sẽ nhắc một dòng; nếu bật tin đẩy, một tin Telegram gộp sẽ tới sau 15 phút, 1 giờ,
-   4 giờ.
+   trả lời thì ghi nhớ nó. Phiên mới mở sẽ nhắc một dòng; nếu bật tin đẩy, một tin Telegram gộp sẽ tới sau 10 phút, 1 giờ,
+   4 giờ; với hộp chọn, tin ghi cả các lựa chọn.
 
 Mỗi việc và mỗi conversation có một mã `AR7`. Báo xong ở đâu cũng được: nói "AR7 xong" trong bất kỳ conversation nào, hoặc
 `reminder.py done AR7`.

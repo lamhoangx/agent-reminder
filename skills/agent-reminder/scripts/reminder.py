@@ -523,14 +523,15 @@ def cmd_where(a):
 # notify reminds on Telegram per REMIND_AFTER_MIN; SessionStart of a new session lists them.
 
 WAITING = os.path.join(HOME, "waiting.json")
-REMIND_AFTER_MIN = (15, 60, 240)   # reminders 1, 2, 3, in minutes since the session started waiting
+REMIND_AFTER_MIN = (10, 60, 240)   # reminders 1, 2, 3, in minutes since the session started waiting (first: 10, user 14/12/2026)
 # A message already going out to a channel also takes the waits of that channel whose next reminder is at most
 # PULL_AHEAD_MIN away, never one younger than PULL_FLOOR_MIN: a first reminder comes at most 3 minutes early
 # (less than one 5-minute notify tick), later ones up to 15. 13/12/2026 four conversations waiting made 8 messages
 # in 75 minutes, one conversation each; hook.log replayed with these values: 5 messages, the same 11 reminders.
-# A floor of 10 merged more but reminded 2 waits the user answered a minute later.
+# A floor of 10 merged more but reminded 2 waits the user answered a minute later. (Measured with the first
+# reminder at 15 and a floor of 12; both moved 5 minutes earlier when the first reminder became 10.)
 PULL_AHEAD_MIN = 15
-PULL_FLOOR_MIN = 12
+PULL_FLOOR_MIN = 7
 WAITING_DROP_H = 48
 ASK_WORDS = re.compile(  # phrases asking the user to decide, without a "?" (Vietnamese and English)
     r"(có muốn|muốn tôi|bạn (hãy |cứ )?(chọn|duyệt|xác nhận|đồng ý|quyết)|cần bạn (chọn|duyệt|xác nhận|quyết|trả lời)|"
@@ -786,8 +787,13 @@ def cmd_track(a):
             remote = {"reply": True, "message": (d.get("last_assistant_message") or "")[-REPLY_TAIL:]}
     elif ev == "PreToolUse" and d.get("tool_name") == "AskUserQuestion":
         inp = d.get("tool_input") or {}
-        qs = [x.get("question", "") for x in inp.get("questions") or []]
-        entry = {"kind": "question", "text": " | ".join(q for q in qs if q)[:300] or "choice question"}
+        qs = [x for x in inp.get("questions") or [] if isinstance(x, dict)]
+        entry = {"kind": "question", "text": " | ".join(x.get("question") or "" for x in qs if x.get("question"))[:300]
+                 or "choice question"}
+        if qs:   # the reminder lists the options, so the phone shows what is to be picked
+            entry["choices"] = [{"q": str(x.get("question") or "")[:200], "multi": bool(x.get("multiSelect")),
+                                 "options": [str(o.get("label") or "")[:80] for o in x.get("options") or []
+                                             if isinstance(o, dict)]} for x in qs[:4]]
         if is_away() and inp.get("questions"):
             remote = {"input": inp, "answers": {}}
     elif ev == "PermissionRequest":   # fires before the permission dialog; only away mode answers it
@@ -797,6 +803,10 @@ def cmd_track(a):
         entry = {"kind": "permission", "text": ("%s: %s" % (d.get("tool_name"), tool_brief(inp)))[:200]}
         remote = {"tool": d.get("tool_name") or "?", "input": inp, "always": always_options(d.get("permission_suggestions"))}
     elif ev == "Notification" and d.get("notification_type") in ("permission_prompt", "elicitation_dialog"):
+        # A choice box also sends "Claude needs your permission to use AskUserQuestion" a few seconds after it
+        # opens (seen 14/12/2026): keep the wait PreToolUse recorded, with its question and options.
+        if (load_json(WAITING, {"sessions": {}})["sessions"].get(sid) or {}).get("choices"):
+            return
         entry = {"kind": "permission", "text": (d.get("message") or "permission request")[:200]}
     elif ev not in ("UserPromptSubmit", "SessionEnd", "PostToolUse"):
         return
@@ -944,7 +954,7 @@ def tg_message(waits, tasks, ref):
                     "• <code>%s</code> · %s" % (tg(e.get("repo") or "?"), kind),
                     "• Waiting %s · reminder %d/%d" % (span_words(ref - parse_ts(e["since"])),
                                                        len(e.get("reminded") or []) + 1, len(REMIND_AFTER_MIN)),
-                    "<blockquote>%s</blockquote>" % tg(e.get("text") or "(question unknown)"),
+                    wait_quote(e),
                     "• Task %s finished: tap /done_%s" % (c, c) if e.get("about_task") else "• Stop reminding: tap /done_%s" % c]
         if len(waits) > 8:
             out += ["", "<i>… and %d more conversation(s).</i>" % (len(waits) - 8)]
@@ -967,6 +977,15 @@ def tg_message(waits, tasks, ref):
                     "or report it done from anywhere by code: <code>/done AR…</code> here, "
                     "or \"AR… done\" in any conversation."]
     return "\n".join(out)
+
+
+def wait_quote(e):
+    """The question in a blockquote; a choice box gets one per question, its options numbered below it."""
+    if not e.get("choices"):
+        return "<blockquote>%s</blockquote>" % tg(e.get("text") or "(question unknown)")
+    return "\n".join("<blockquote>%s</blockquote>" % "\n".join(
+        [tg(c.get("q") or "(question)") + (" <i>(pick one or more)</i>" if c.get("multi") else "")]
+        + ["%d. %s" % (i, tg(o)) for i, o in enumerate(c.get("options") or [], 1)]) for c in e["choices"])
 
 
 def remind_waiting(e, ref, ahead=0):
@@ -999,7 +1018,7 @@ def notify_log(ref, ids, sids, ok, out, via=None):
 
 def wait_payload(e, ref):
     return {"session": e["session"][:8], "code": wait_code(e), "title": conv_name(e), "repo": e.get("repo"), "kind": e.get("kind"),
-            "question": e.get("text"), "waited": span_words(ref - parse_ts(e["since"])),
+            "question": e.get("text"), "choices": e.get("choices"), "waited": span_words(ref - parse_ts(e["since"])),
             "nth": len(e.get("reminded") or []) + 1, "of": len(REMIND_AFTER_MIN)}
 
 

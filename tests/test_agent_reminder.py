@@ -505,7 +505,7 @@ class Codes(unittest.TestCase):
 
     def test_message_going_out_takes_waits_close_to_due(self):
         """13/12: 4 waiting conversations made 8 messages in 75 minutes. A message going out anyway takes the
-        waits whose reminder is near (first reminder: from 12 minutes; later ones: up to 15 minutes early)."""
+        waits whose reminder is near (first reminder, due at 10: from 7 minutes; later ones: up to 15 minutes early)."""
         def wait_min(sid, mins, reminded_min=()):
             self.ask(sid, "Chọn A hay B?")
             p = Path(self.tmp.name, "waiting.json")
@@ -513,10 +513,10 @@ class Codes(unittest.TestCase):
             ago = lambda m: (datetime.now().astimezone() - timedelta(minutes=m)).isoformat(timespec="seconds")
             w["sessions"][sid].update(since=ago(mins), reminded=[ago(m) for m in reminded_min])
             p.write_text(json.dumps(w))
-        wait_min("near1111", 13)                                                      # first reminder due at 15
+        wait_min("near1111", 8)                                                       # first reminder due at 10
         self.assertEqual(self.run_r("notify").stdout, "")                             # nothing else going out: waits
         wait_min("due22222", 20)                                                      # due now
-        wait_min("young333", 5)                                                       # too young to pull
+        wait_min("young333", 5)                                                       # under 7: too young to pull
         wait_min("second44", 50, reminded_min=(35,))                                  # 2nd reminder due at 60: pulled
         wait_min("recent55", 55, reminded_min=(20,))                                  # last reminder 20 min ago: not
         out = self.run_r("notify").stdout
@@ -526,6 +526,32 @@ class Codes(unittest.TestCase):
             self.assertNotIn(sid, out)
         (line,) = Path(self.tmp.name, "notify.log").read_text().splitlines()           # one message
         self.assertIn("near1111", line)
+
+    def test_choice_box_reminder_lists_the_options(self):
+        box = {"questions": [
+            {"question": "Which database?", "multiSelect": False,
+             "options": [{"label": "Postgres", "description": "relational"}, {"label": "SQLite <file>"}]},
+            {"question": "Which extras?", "multiSelect": True, "options": [{"label": "Auth"}, {"label": "Cache"}]}]}
+        hook = lambda **d: self.run_r("track", stdin=json.dumps(dict(session_id="dddd4444", cwd=self.tmp.name, **d)))
+        hook(hook_event_name="PreToolUse", tool_name="AskUserQuestion", tool_input=box)
+        hook(hook_event_name="Notification", notification_type="permission_prompt",   # sent while the box is open
+             message="Claude needs your permission to use AskUserQuestion")
+        p = Path(self.tmp.name, "waiting.json")
+        w = json.loads(p.read_text())
+        self.assertEqual(w["sessions"]["dddd4444"]["kind"], "question")
+        w["sessions"]["dddd4444"]["since"] = (datetime.now().astimezone() - timedelta(minutes=10, seconds=5)).isoformat()
+        p.write_text(json.dumps(w))
+        out = self.run_r("notify", "--dry-run").stdout
+        self.assertIn("<blockquote>Which database?\n1. Postgres\n2. SQLite &lt;file&gt;</blockquote>", out)
+        self.assertIn("<blockquote>Which extras? <i>(pick one or more)</i>\n1. Auth\n2. Cache</blockquote>", out)
+        self.assertIn("asking you a question", out)
+
+    def test_permission_notification_is_still_tracked(self):
+        self.run_r("track", stdin=json.dumps({"hook_event_name": "Notification", "session_id": "eeee5555",
+                                              "cwd": self.tmp.name, "notification_type": "permission_prompt",
+                                              "message": "Claude needs your permission to use Bash"}))
+        e = json.loads(Path(self.tmp.name, "waiting.json").read_text())["sessions"]["eeee5555"]
+        self.assertEqual((e["kind"], e["text"]), ("permission", "Claude needs your permission to use Bash"))
 
     def test_clear_waiting_by_code(self):
         self.ask("cccc3333", "Chọn A hay B?")

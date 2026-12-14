@@ -43,7 +43,7 @@ A task `running` for more than 6 hours counts as stuck and is offered again. A t
 |---|---|
 | `Stop`: the last 3 lines of the reply hold a question (a `?` outside code / URLs, or a request: "want me to…", "do you want…", "please confirm…", or the Vietnamese "bạn muốn…", "cần bạn chọn…") | waiting: question |
 | `PreToolUse` AskUserQuestion (a choice box is open) | waiting: question |
-| `Notification` permission_prompt / elicitation_dialog | waiting: permission |
+| `Notification` permission_prompt / elicitation_dialog | waiting: permission (a choice box also sends one about 6 s after it opens: the question wait recorded by `PreToolUse` stays) |
 | The user types (`UserPromptSubmit`), answers the choice box (`PostToolUse`), closes the session (`SessionEnd`), a `Stop` with no question | no longer waiting |
 - The line relaying another conversation (the first line of the first reply) is not a question of the session writing it. If it
   counted, every relay line would become a new waiting conversation and the next session would relay it again, without end.
@@ -106,22 +106,24 @@ scheduled run to ignore the session-start block. A scheduled run that stops to a
 ## 6. Push reminders
 - launchd `local.agent-reminder-notify` runs `reminder.py notify` every 5 minutes; one message merges waiting conversations and
   follow-up tasks that are due.
-- Waiting conversations: reminded after 15 minutes, then 1 hour, then 4 hours of waiting (`REMIND_AFTER_MIN`); two reminders at
-  least 30 minutes apart; at most 3 times.
+- Waiting conversations: reminded after 10 minutes, then 1 hour, then 4 hours of waiting (`REMIND_AFTER_MIN`; the first was 15
+  until 14/12/2026, the user asked for 10); two reminders at least 30 minutes apart; at most 3 times.
 - Merging: a notify run that already has a message going to a channel (the default channel or a route) also takes that
   channel's conversations close to their next reminder: next reminder ≤ `PULL_AHEAD_MIN` (15) minutes away, waiting ≥
-  `PULL_FLOOR_MIN` (12) minutes, the 30-minute spacing still holds. So a first reminder comes at most 3 minutes early, a later
+  `PULL_FLOOR_MIN` (7) minutes, the 30-minute spacing still holds. So a first reminder comes at most 3 minutes early, a later
   one at most 15 minutes early. With no message about to go out, nothing is pulled ahead. Reason (approved 13/12/2026): 4
   conversations waiting at the same time produced 8 messages in 75 minutes, one conversation each; replaying that day's
   `hook.log` with the new rule: 5 messages, still all 11 reminders. A 10-minute floor merges more but reminds 2 conversations
-  the user answered a minute later.
+  the user answered a minute later. (Measured with the first reminder at 15 and a floor of 12; both moved 5 minutes earlier.)
 - Follow-up tasks: reminded only once, when due, all tasks that just became due in one message with titles only. A task that was
   already offered in a conversation after its due time is not pushed. Snoozing or changing the due time reminds again at the new
   time. A failed send is retried next run.
 - Sent through `notify_cmd` in `config.json` (or the variable `AGENT_REMINDER_NOTIFY_CMD`). Without one nothing is sent: tasks
   and conversations wait for the start of the next session.
 - The message is Telegram HTML (`<notify_cmd> --html`): a bold header with a count; one block per item with a bold name, `•`
-  lines (repo in `<code>`, waiting time / due time, reminder number) and the question in a `<blockquote>`; a 👉 line with what
+  lines (repo in `<code>`, waiting time / due time, reminder number) and the question in a `<blockquote>`; a choice box
+  (AskUserQuestion) has one blockquote per question with its options numbered (`choices` in the wait, also in the route
+  payload): the user sees what is to be picked, but answers in the conversation (away mode is the way to answer from the phone); a 👉 line with what
   to do at the end of each part; a clickable `/done_AR…` line. Content always goes through `html.escape`. The layout lives in
   `tg_message()`.
 - Preview the message without sending it: `reminder.py notify --dry-run`.
