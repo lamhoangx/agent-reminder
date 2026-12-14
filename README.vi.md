@@ -63,12 +63,14 @@ Có thể thêm kênh riêng theo từng repo bằng `~/.claude-agent-reminder/r
 Bật `reminder.py away on` (hoặc `/away` trong bot), tắt `away off` (hoặc `/back`; gõ vào conversation nào cũng tự tắt). Khi bật,
 mọi conversation Claude Code trên máy này:
 
-- hỏi quyền: gửi tin kèm nút **Allow** / **Deny**; reply tin bằng chữ thì là từ chối và chuyển lời bạn cho Claude;
+- hỏi quyền: gửi tin kèm nút **Allow** / **Deny**; reply tin bằng chữ thì là từ chối và chuyển lời bạn cho Claude. Khi Claude Code
+  có gợi ý "đừng hỏi lại", thêm nút **Always allow**: áp đúng luật hay thư mục Claude Code gợi ý (tin ghi rõ là gì, cho phiên này
+  hay lưu vào project); không bao giờ đổi chế độ quyền;
 - hỏi chọn (`AskUserQuestion`): mỗi câu một tin, mỗi lựa chọn một nút; reply bằng chữ hay số thứ tự (`1,3`) cũng được;
 - conversation chờ câu trả lời. Quá 4 giờ, tắt chế độ, hoặc gửi tin không được thì terminal hỏi như thường. Không bao giờ tự cho phép.
 
 Cần notify command hiện được nút (`--buttons '<JSON inline_keyboard>'`) **và bot nhận lượt bấm**: bot kiểm người bấm là bạn rồi
-chạy `reminder.py answer AR12 --pick allow|deny|<số>` hoặc `reminder.py answer AR12.2 --text "…"` (mã AR đầu tiên của tin
+chạy `reminder.py answer AR12 --pick allow|always|deny|<số>` hoặc `reminder.py answer AR12.2 --text "…"` (mã AR đầu tiên của tin
 được reply). Thoát 3: mã đó không còn nhận câu trả lời, coi reply là tin thường. Script mẫu không nhận được lượt bấm nên với nó
 chế độ này trả về terminal ngay.
 

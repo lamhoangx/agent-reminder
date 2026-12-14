@@ -70,14 +70,19 @@ A task `running` for more than 6 hours counts as stuck and is offered again. A t
   older message cannot answer it), send it through `notify_cmd` with `--buttons '<inline_keyboard JSON>'` (one message per
   question; `callback_data` = `ar:<AR12 | AR12.2>:<allow | deny | option number>`), then poll `waiting.json` every second.
   The bot writes the answer with `reminder.py answer <code> --pick … | --text …`; the hook prints it:
-  `PermissionRequest` → `decision.behavior` allow / deny (+ `message`: the user's text); AskUserQuestion → `permissionDecision:
+  `PermissionRequest` → `decision.behavior` allow / deny (+ `message`: the user's text); Always allow → allow +
+  `updatedPermissions` = the request's `permission_suggestions` that add allow rules or folders (`always_options`; `setMode`,
+  e.g. acceptEdits for the session, is left out); the button only shows when there is one; AskUserQuestion → `permissionDecision:
   allow` + `updatedInput` = the original input + `answers {question: label(s) or text}`, so the box never opens. The wait is
   removed once answered. No answer after `AWAY_WAIT_MIN` (240), `away off`, a send that fails (the example script refuses
   `--buttons` on purpose), or a newer ask of the same session: no output, `remote` is dropped and it stays an ordinary wait.
   `remind_waiting` skips waits with `remote` (the ask already went out). `UserPromptSubmit` in an attended, non-scheduled
   session removes `away.json`: someone is at a keyboard. `answer` exits 3 when the code takes no answer; the bot then treats a
   reply as an ordinary message. Tested 14/12/2026 with a real `claude -p` session (PermissionRequest: allow ran the command,
-  deny blocked it); AskUserQuestion does not exist in `claude -p`, so that path is covered by unit tests only.
+  deny blocked it; Always allow on a Read outside the working folder applied `Read(//dir/**)` for the session and the second
+  Read in that folder did not ask). Claude Code 2.1.310 suggests only "folder X for this session" for a Bash `touch`, which does
+  not stop the next `touch` from asking: Always allow gives exactly what Claude Code suggests, nothing more.
+  AskUserQuestion does not exist in `claude -p`, so that path is covered by unit tests only.
 ## 5. Scheduled runs (Claude Desktop scheduled tasks)
 A scheduled run starts like a session with a person (entrypoint `claude-desktop`, ATTENDED=1) and SessionStart runs before the
 prompt exists, so the session-start hook cannot tell: it still adds the `[agent-reminder]` block and records an offer

@@ -793,7 +793,7 @@ def cmd_track(a):
             return
         inp = d.get("tool_input") or {}
         entry = {"kind": "permission", "text": ("%s: %s" % (d.get("tool_name"), tool_brief(inp)))[:200]}
-        remote = {"tool": d.get("tool_name") or "?", "input": inp}
+        remote = {"tool": d.get("tool_name") or "?", "input": inp, "always": always_options(d.get("permission_suggestions"))}
     elif ev == "Notification" and d.get("notification_type") in ("permission_prompt", "elicitation_dialog"):
         entry = {"kind": "permission", "text": (d.get("message") or "permission request")[:200]}
     elif ev not in ("UserPromptSubmit", "SessionEnd", "PostToolUse"):
@@ -1121,6 +1121,26 @@ def tool_brief(inp):
     return json.dumps(inp, ensure_ascii=False)
 
 
+def always_options(suggestions):
+    """What the Always allow button applies: Claude Code's own suggestions for this request (the terminal dialog's
+    "don't ask again" choices), only the ones that add allow rules or folders. setMode (e.g. accept every edit for
+    the session) is left out: far more than the one request the user is looking at."""
+    return [x for x in suggestions or [] if isinstance(x, dict) and
+            (x.get("type") == "addRules" and x.get("behavior") == "allow" or x.get("type") == "addDirectories")]
+
+
+def always_words(options):
+    where = {"session": "this session", "localSettings": "this project (local)", "projectSettings": "this project",
+             "userSettings": "every project"}
+    out = []
+    for x in options:
+        what = ", ".join("%s(%s)" % (r.get("toolName"), r["ruleContent"]) if r.get("ruleContent") else str(r.get("toolName"))
+                         for r in x.get("rules") or []) if x["type"] == "addRules" else \
+            "folder " + ", ".join(x.get("directories") or [])
+        out.append("%s, for %s" % (what, where.get(x.get("destination"), x.get("destination"))))
+    return "; ".join(out)
+
+
 def remote_messages(e):
     """Telegram messages (HTML, inline buttons) of an away-mode ask: one for a permission, one per question.
     Button data is ar:<target>:<pick>; a reply to the message answers with text (the bot finds the target
@@ -1131,11 +1151,15 @@ def remote_messages(e):
         inp = r["input"]
         text = "\n".join([head(c, "🔐") + " · wants to use <b>%s</b>" % tg(r["tool"])] +
                          (["• %s" % tg(inp["description"])] if inp.get("description") else []) +
-                         ["<pre>%s</pre>" % tg(tool_brief(inp)[:1500]),
-                          "👉 Allow or Deny, or reply to this message with what to do instead "
+                         ["<pre>%s</pre>" % tg(tool_brief(inp)[:1500])] +
+                         (["• ♾ Always allow also allows from now on: %s" % tg(always_words(r["always"]))] if r.get("always") else []) +
+                         ["👉 Allow or Deny, or reply to this message with what to do instead "
                           "(that denies it and passes your words on)."])
-        return [(text, [[{"text": "✅ Allow", "callback_data": "ar:%s:allow" % c},
-                         {"text": "⛔ Deny", "callback_data": "ar:%s:deny" % c}]])]
+        buttons = [[{"text": "✅ Allow", "callback_data": "ar:%s:allow" % c},
+                    {"text": "⛔ Deny", "callback_data": "ar:%s:deny" % c}]]
+        if r.get("always"):
+            buttons.append([{"text": "♾ Always allow", "callback_data": "ar:%s:always" % c}])
+        return [(text, buttons)]
     qs, out = r["input"]["questions"], []
     for i, q in enumerate(qs):
         tag = c if len(qs) == 1 else "%s.%d" % (c, i + 1)
@@ -1222,8 +1246,11 @@ def cmd_answer(a):
                 r["answer"] = {"behavior": "allow"} if a.pick == "allow" else \
                     {"behavior": "deny", "message": "The user denied this from Telegram."}
                 said = {"allow": "allowed", "deny": "denied"}[a.pick]
+            elif a.pick == "always" and r.get("always"):
+                r["answer"] = {"behavior": "allow", "updatedPermissions": r["always"]}
+                said = "allowed, and from now on: " + always_words(r["always"])
             else:
-                die("%s asks for permission: allow or deny, or a text reply" % code(n))
+                die("%s asks for permission: allow%s or deny, or a text reply" % (code(n), ", always" if r.get("always") else ""))
         else:
             qs = r["input"]["questions"]
             if not 0 <= qi < len(qs):
@@ -1457,7 +1484,7 @@ def main(argv=None):
     s = sub.add_parser("answer", help="answer an away-mode ask (run by the Telegram bot)")
     s.add_argument("target", help="AR12, or AR12.2 for question 2")
     g = s.add_mutually_exclusive_group(required=True)
-    g.add_argument("--pick", help="allow | deny | option number")
+    g.add_argument("--pick", help="allow | always | deny | option number")
     g.add_argument("--text", help="a typed answer (permission: deny and pass the words on)")
     s.set_defaults(fn=cmd_answer)
 

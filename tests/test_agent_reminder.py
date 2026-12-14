@@ -671,6 +671,31 @@ class Away(unittest.TestCase):
         self.assertEqual(json.loads((self.home / "waiting.json").read_text())["sessions"], {})
         self.run_r("answer", "AR1", "--pick", "allow", status=3)        # used up: a second tap does nothing
 
+    def test_always_allow_applies_claude_codes_suggestions_but_never_a_mode_change(self):
+        self.run_r("away", "on")
+        rule = {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "git push:*"}],
+                "behavior": "allow", "destination": "localSettings"}
+        folder = {"type": "addDirectories", "directories": ["/srv/x"], "destination": "session"}
+        mode = {"type": "setMode", "mode": "acceptEdits", "destination": "session"}
+        p = self.start("PermissionRequest", tool_name="Bash", tool_input={"command": "git push"},
+                       permission_suggestions=[rule, mode, folder])
+        (argv,) = self.wait_sent(1)
+        self.assertIn("Bash(git push:*), for this project (local); folder /srv/x, for this session", argv[1])
+        self.assertEqual(json.loads(argv[3])[1], [{"text": "♾ Always allow", "callback_data": "ar:AR1:always"}])
+        self.assertIn("allowed, and from now on", self.run_r("answer", "AR1", "--pick", "always").stdout)
+        self.assertEqual(self.finish(p)["hookSpecificOutput"]["decision"],
+                         {"behavior": "allow", "updatedPermissions": [rule, folder]})
+
+    def test_no_suggestion_no_always_button(self):
+        self.run_r("away", "on")
+        p = self.permission()
+        (argv,) = self.wait_sent(1)
+        self.assertEqual(len(json.loads(argv[3])), 1)
+        self.assertNotIn("Always", argv[1])
+        self.assertIn("allow or deny", self.run_r("answer", "AR1", "--pick", "always", status=2).stderr)
+        self.run_r("answer", "AR1", "--pick", "deny")
+        self.assertEqual(self.finish(p)["hookSpecificOutput"]["decision"]["behavior"], "deny")
+
     def test_permission_text_reply_denies_and_passes_it_on(self):
         self.run_r("away", "on")
         p = self.permission()
