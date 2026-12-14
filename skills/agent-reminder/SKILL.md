@@ -1,0 +1,105 @@
+---
+name: agent-reminder
+description: Reminders for AI agent work, shared by every Claude Code session on this machine - (1) follow-up tasks - record work to do or re-check later so another session picks it up when due, the user approves Run / Snooze / Drop; (2) conversations stopped waiting for the user's answer - hooks track them, optional push to the phone (Telegram) when a notify command is set up. Use when the user says "check this again this afternoon", "verify tomorrow", "remind me…", "note it for later", "follow up", "any follow-up tasks left", "/agent-reminder", "snooze / drop AR7", "AR7 done", "done AR7", "stop reminding AR7", "which conversations are waiting for me" (also in Vietnamese: "chiều kiểm tra lại", "mai nhắc tôi", "AR7 xong", "thôi nhắc AR7"); when the session-start context has an [agent-reminder] line; and on your own right after finishing something whose result can only be checked later (logs or numbers tomorrow, a sync / rollout taking effect, CI or a build, the user trying it on a device). Preferred over the schedule skill (cloud agent) unless the user explicitly wants a cloud agent to run it. Not for notes or to-do lists that belong to another app or bot.
+---
+# agent-reminder: reminders for AI agent work
+Two things get reminded:
+- **Follow-up tasks**: work an agent promised to do or re-check later. The session that records a task remembers nothing when it is due: every task must carry enough context for another session to continue it.
+- **Conversations waiting for the user**: an agent stopped to ask, the user got busy and forgot. Hooks track these on their own (section 6).
+Command: `python3 ~/.claude/skills/agent-reminder/scripts/reminder.py <command>`; written `reminder.py` below.
+```
+session A: done, needs a check later   → reminder.py add …                 (AR7, due 15:00)
+15:00, no session open                 → launchd pushes one message through the notify command, if set up
+15:00+, session B opens                → SessionStart hook sees AR7 is due, tells Claude
+session B: agent-reminder-manager      → quick read-only check → digest
+           AskUserQuestion             → Run now / Snooze / Drop
+           Run                         → claim → do it → done
+```
+## 1. Recording a follow-up task
+When:
+- The user asks: "check this again this afternoon", "remind me tomorrow to verify", "pick this up later".
+- On your own, right after finishing something whose result can only be checked later: logs or numbers tomorrow, a sync / rollout / cache expiry, CI or a build, the user trying it on a device, someone else's answer. Then tell the user in one line:
+  `Recorded follow-up task AR7 (due 15:00 today): <title>. Tell me to drop it if you do not need it.`
+- Something you can check right now: check it now, do not record it.
+```bash
+python3 ~/.claude/skills/agent-reminder/scripts/reminder.py add \
+  --title "Re-check crashes of release 3.2.0 after 24 hours" \
+  --due "tomorrow 9h" \
+  --context "Released 3.2.0 on 11/12 at 16:00 (repo /abs/app, commit abc1234). Fixed an NPE at ChatScreen.kt:120." \
+  --precheck "Crashlytics has a full 24 hours of data for 3.2.0." \
+  --run "Count NPE crashes in ChatScreen on 3.2.0. Pass: 0 crashes. Fail: report the count, record a new task." \
+  --skill release-monitor
+```
+Write it so another session can do it without asking again:
+- `--context`: what was done and where: repo, branch, commit, `file:line`, object ids, environment, test device. Use absolute paths.
+- `--run`: what to do once approved, and what counts as pass / fail. If there is a "could not try yet" branch (for example the condition did not happen that day), say how far to snooze.
+- `--precheck` (optional): a quick read-only way to see whether it is ready (logs are in, CI finished, the commit reached the remote).
+- `--skill`: the skill to load when running it, if any.
+- `--cwd <dir>`: when the task belongs to a repo other than the current directory.
+- Never write tokens, passwords or personal data.
+Due time `--due`. Turn the user's words into a form the script reads:
+| The user says | Write |
+|---|---|
+| "this afternoon" | `14:00` if it is not 14:00 yet; otherwise an exact time, e.g. `16:30` |
+| "tomorrow", "tomorrow morning" | `tomorrow 9h` |
+| "tonight" | `19:00` |
+| "in 2 hours" | `+2h` |
+| "next Monday" | `2026-12-14 09:00` (the real date) |
+| "when tomorrow's logs are in" | `tomorrow 9h` with a `--precheck` on the logs |
+The script reads `+30m +2h +1d` (also `+2 hours`), `15:30 15h 9h30` (a time already past moves to tomorrow), `tomorrow 9h`, `morning noon afternoon evening` (already past: an error), `2026-12-12 09:00`, `12/12 9:00` (day/month), `now`, and the Vietnamese forms `mai 9h`, `sang trua chieu toi`. It prints back the due time it understood: compare it with what the user meant.
+## 2. Session start
+The `SessionStart` hook runs when a new session opens or on `/clear`, only in sessions with a person at them (`claude -p` is skipped). When tasks are due it puts an `[agent-reminder]` line into the context. A task offered in another session within the last 20 minutes is not offered again here.
+1. Call the Agent with `subagent_type: "agent-reminder-manager"` (in the background if possible), prompt `Review follow-up tasks: <AR codes …>`. Once the agent is called, do not `show` / check the same tasks yourself. No such agent: do the checking yourself following `~/.claude/agents/agent-reminder-manager.md`.
+2. Do what the user just asked as usual; do not make the user wait for the review.
+3. When the digest is back: ask with AskUserQuestion, one question per task, at most 4 at a time. More than 4 tasks: the most overdue first, ask the rest next time.
+   - question: `AR7 Re-check crashes of 3.2.0 (late 1h20): ready, Crashlytics has 24 hours of data. What now?`
+   - header: `Task AR7`
+   - options:
+     - `Run now`: add "(Recommended)" when the digest proposes running it. description: what it will do, about how many minutes, whether it writes or changes anything.
+     - `Snooze until <time the digest proposes>`
+     - `Drop this task`
+   - If the user wants another time they pick Other and type it.
+4. Act on the answer: section 3.
+No task runs before the user picks "Run". Scheduled runs skip this whole section (section 7).
+## 3. Run, snooze, drop
+- Snooze: `reminder.py snooze AR7 --due "16:30" --note "<reason>"`.
+- Drop: `reminder.py cancel AR7 --note "<reason>"`.
+- Run: after finishing what the user is asking for, unless the user says to do it first.
+  1. `reminder.py claim AR7`. Exit code 2 means another session is running it: tell the user, skip it.
+  2. `reminder.py show AR7`: re-read the whole context. Work in the `where` directory (absolute path), load the `skill` if there is one.
+  3. Follow `run`. Any step that writes outside (push, rollout, sync, deploy, sending messages) still follows the normal rules of the repo and memory: if those say ask first, ask first. Approving a follow-up task does not approve those steps.
+  4. Close it: `reminder.py done AR7 --result "OK: <evidence in 1 line>"` or `--result "FAILED: <cause>"`. Needs more waiting: `snooze`. Stopped halfway: `reminder.py release AR7`.
+  5. Tell the user: the result first, then one next step.
+## 4. AR codes: report done from anywhere
+Every follow-up task, and every waiting conversation once it is shown to the user, has an `AR<n>` code: one sequence, never reused. The code shows wherever a reminder does: the push message, the `[agent-reminder]` line, `list`, `waiting`.
+| Where | How |
+|---|---|
+| Telegram (your bot must wire it: run `reminder.py done AR7 --result "…"`; the path is the `script` key in `~/.claude-agent-reminder/config.json`) | Tap `/done_AR7` in the reminder message, or type `/done AR7 [result]`. |
+| Any Claude Code conversation | "AR7 done": `reminder.py done AR7 --result "<user's words>"`. "Stop reminding AR12": `reminder.py waiting --clear AR12`. It does not have to be the session that recorded the task. |
+| Terminal | `python3 ~/.claude/skills/agent-reminder/scripts/reminder.py done AR7 --result "…"` |
+- Follow-up task: `done` closes it and records the result. Waiting conversation: `done`, `cancel` or `waiting --clear` stop reminding it; answering in that conversation stops it too. `snooze`, `claim`, `show`… refuse a conversation's code.
+- **A conversation asking about an open follow-up task** (the task's code is in the question itself or at its start, e.g. "fix it now or wait for AR35?"; a code only mentioned in another sentence still makes a new question) gets no new code: it is shown and reminded under the task's code, tagged "(task)". Each task has one reminder line only (session start and push), and a new session does not offer that task again while a conversation is asking about it (decision 13/12/2026: no duplicate codes for the same matter). With a shared code:
+  - "AR35 done" → `done AR35`: closes the task and stops reminding the conversation asking about it.
+  - "Stop reminding AR35" → `waiting --clear AR35`: only the conversation stops being reminded, the task stays open.
+  - The user answers in that conversation: it stops waiting, the task does not change.
+- Commands accept `AR7`, `ar7`, `#7`, `7`.
+## 5. Viewing and editing (`/agent-reminder`)
+| Want | Command |
+|---|---|
+| Open tasks | `reminder.py list` |
+| Tasks that are due | `reminder.py due` |
+| Details | `reminder.py show AR7 AR8` |
+| Recently done / dropped | `reminder.py list --done` |
+| Edit | `reminder.py edit AR7 --run "…" --due "tomorrow 10h"` |
+| Review now in this session | call the `agent-reminder-manager` agent as in section 2 |
+`/agent-reminder` on its own: run `list` (it includes conversations waiting for the user) and return a short list; if tasks are due, ask whether the user wants to review them now.
+## 6. Conversations waiting for the user's decision
+Hooks track them; the agent records nothing. What the agent has to do:
+- **When stopping to wait for the user's decision**: end with one clear question that has a `?`, within the last 3 lines. The hook recognizes it (as well as AskUserQuestion boxes and permission prompts), then pushes a reminder if the user has not answered after 15 minutes, 1 hour, 4 hours (several conversations close to their turn are merged into one message). Typing, closing the session, or a later reply that asks nothing ends the wait.
+- **The session starts with an `[agent-reminder] Other conversations stopped and are waiting…` line**: tell the user in exactly one line at the START of the first reply: the AR code, the conversation name, what it asks in a few words. Do not copy the whole question and do not end the line with `?`. Reason: a line ending in `?` counts as this session's own waiting question, the next session reminds it again, and the loop never ends.
+- View: `reminder.py waiting`. Stop reminding: `reminder.py waiting --clear <AR12 | session id prefix | all>` (a follow-up task's code leaves the task open, section 4).
+- **Away mode** (the user says "I'm going out, send questions to my phone", "turn on away mode"): run `reminder.py away on`; "I'm back": `away off` (typing in any conversation also turns it off). While on, permission prompts and AskUserQuestion boxes of every conversation go to Telegram with answer buttons and the conversation waits for the answer (up to 4 hours, then the terminal asks). It needs a bot that receives the taps: `away on` fails without a notify command; details in references/operations.md section 4. Nothing else changes for the agent: ask as usual.
+## 7. Scheduled runs
+A prompt that starts with `<scheduled-task …>` (a Claude Desktop schedule) is a run with nobody watching. The start-of-session hook cannot tell, so it still adds the `[agent-reminder]` block; right after the prompt, the hook withdraws the offer and adds a line saying to ignore it. In a scheduled run: do not call agent-reminder-manager, do not ask about follow-up tasks with AskUserQuestion, do not mention other conversations in the report. Follow-up tasks will be offered in a session with a person. Recording a new task (`add`) is still fine.
+## 8. Install, operations, changing the scripts
+Read [references/operations.md](references/operations.md) when: installing on a new machine (`./install.sh setup` at the repo root), push messages do not arrive, hooks do not run, changing `reminder.py` / the message layout / `routes.json`, or you need the table of hook events. Store: `~/.claude-agent-reminder/` (`hook.log` and `notify.log` are the first place to look). Turn the hooks off for one session: `AGENT_REMINDER_OFF=1`.

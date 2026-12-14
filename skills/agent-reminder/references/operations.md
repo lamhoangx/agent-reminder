@@ -1,0 +1,129 @@
+# agent-reminder: install, operations, inside the hooks
+Read this when installing on a new machine, changing `reminder.py` / the hooks / push messages / routes, or when messages do not arrive or hooks do not run.
+Day-to-day use (recording tasks, approving, reporting done) only needs `SKILL.md`.
+Contents: 1. Install · 2. Store and logs · 3. Hooks · 4. Tracking waiting conversations · 5. Scheduled runs ·
+6. Push reminders · 7. Per-repo channels · 8. Environment variables · 9. Tests
+## 1. Install
+- At the root of the agent-reminder repo run `./install.sh setup` (remove: `uninstall`, view: `status`, reminder logs: `log`).
+  It symlinks the skill and the agent into `$CLAUDE_CONFIG_DIR` (default `~/.claude`), adds 7 hooks to `settings.json`
+  (the previous file is saved as `settings.json.bak-agent-reminder`), and adds a rule block between the markers
+  `agent-reminder:start / end` to `CLAUDE.md`. Safe to run any number of times. Open sessions must be restarted to get the hooks.
+- Push messages to the phone are optional. `./install.sh setup --notify-cmd <script>` starts launchd (every 5 minutes), sends
+  through `<script> --html "<message>"` (Telegram HTML, exit 0 = sent) and remembers the command in
+  `~/.claude-agent-reminder/config.json` (key `notify_cmd`). A plain `setup` keeps it; `setup --no-telegram` forgets it and
+  stops launchd. Without a notify command, follow-up tasks still show at the start of a new session, just no messages.
+- Update from GitHub: `./install.sh update` (fast-forward only; refuses local changes or local commits; then runs `setup`
+  again with the new `install.py` in a new process, only if the skill is installed from this clone). `update --check` only
+  lists the new commits.
+- In the same file, the key `script` is the path of the installed `reminder.py`. A bot that wants to report done from the
+  phone (`/done AR7`) runs `<script> done AR7 --result "…"`.
+## 2. Store and logs
+`~/.claude-agent-reminder/`:
+- `tasks.json`: follow-up tasks, guarded by flock (many sessions can write at once).
+- `waiting.json`: conversations waiting for the user.
+- `archive.jsonl`: tasks done / dropped more than 14 days ago.
+- `hook.log`: one line for every SessionStart run, every session that starts / stops waiting, every scheduled run that withdraws offers.
+- `notify.log`: every push message sent.
+- `config.json`: `notify_cmd` and `script` (section 1). `routes.json`: per-repo channels (section 7).
+- `away.json`: exists while away mode is on (section 4).
+A task `running` for more than 6 hours counts as stuck and is offered again. A task offered in another session within the last
+20 minutes is not offered again in a new session (`OFFER_QUIET_MIN`).
+## 3. Hooks
+- `SessionStart` matcher `startup|clear` → `reminder.py hook`. Only sessions with a person at them (`claude -p`, ATTENDED=0, is skipped).
+- `Stop`, `UserPromptSubmit`, `SessionEnd`, `PreToolUse` / `PostToolUse` matcher `AskUserQuestion`, `Notification`
+  matcher `permission_prompt|elicitation_dialog`, `PermissionRequest` (all tools) → `reminder.py track`.
+- `PreToolUse` (AskUserQuestion) and `PermissionRequest` have a timeout of 4 h 2 min (`install.py AWAY_TIMEOUT`, one step
+  above `reminder.py AWAY_WAIT_MIN`): in away mode they wait for the answer from Telegram. Otherwise they return at once.
+- Hooks never block a session: errors only go to `hook.log`.
+## 4. Tracking waiting conversations
+| Event | Recorded as |
+|---|---|
+| `Stop`: the last 3 lines of the reply hold a question (a `?` outside code / URLs, or a request: "want me to…", "do you want…", "please confirm…", or the Vietnamese "bạn muốn…", "cần bạn chọn…") | waiting: question |
+| `PreToolUse` AskUserQuestion (a choice box is open) | waiting: question |
+| `Notification` permission_prompt / elicitation_dialog | waiting: permission |
+| The user types (`UserPromptSubmit`), answers the choice box (`PostToolUse`), closes the session (`SessionEnd`), a `Stop` with no question | no longer waiting |
+- The line relaying another conversation (the first line of the first reply) is not a question of the session writing it. If it
+  counted, every relay line would become a new waiting conversation and the next session would relay it again, without end.
+  `is_relay_line` skips a line holding the AR code of another waiting conversation, or an AR code together with "another
+  conversation" / "asked … ago" / "is waiting for you" / "(conversation …" (and the Vietnamese "conversation khác" / "đang chờ" /
+  "hỏi … trước").
+- No hook reports that a permission prompt was answered: if the transcript grows more than 20 seconds after the prompt, it counts
+  as answered. Waiting for more than 48 hours is dropped.
+- A conversation gets its AR code only when it is shown to the user (session-start hook, push message, `list`, `waiting`), so a
+  question answered right away does not use up a number. A conversation that keeps waiting but changes its question keeps its
+  code; when it stops waiting, the code goes with it.
+- A waiting question that holds the code of an open task (pending / running) in the question itself (the sentence ending in `?`)
+  or at its start (`AR7 …`, `asking_part()`) is attached to that task (`about_task`, `task_of()`) and gets no code of its own:
+  it is shown under the task's code, tagged "(task)". A code only mentioned in another sentence ("Commit X? AR35 will check
+  later") still makes a new question with its own code. `fold_task_waits()` keeps one line per task at session start and in
+  push messages (other conversations asking about the same task are not reminded while one stands for it). A task that a
+  conversation is asking about is not offered again at session start (no `offers` recorded) and is not pushed on its own; once
+  that conversation stops waiting while the task is still open, the task follows the normal rules again. `done` / `cancel` with
+  a task code closes the task and removes the waits attached to it; `waiting --clear` with a task code only removes the waits.
+  Decision of 13/12/2026 (AR36 duplicated AR35, AR34 duplicated AR9).
+- A line mentioning a task code is not treated as a relay line (`is_relay_line` only looks at conversation codes): if a relay
+  line slips through, it is only attached to the task and folded into one line, it does not create a new code.
+- The conversation name is read again from the transcript at every reminder: custom title > ai-title > last typed prompt >
+  first typed prompt (`<tag>…</tag>` blocks removed, at most 60 characters).
+- **Away mode** (`reminder.py away on|off|status`, file `away.json`). `PermissionRequest` (fires before the permission dialog)
+  and `PreToolUse` AskUserQuestion record the wait with a `remote` part and a NEW AR code (never inherited, so a button on an
+  older message cannot answer it), send it through `notify_cmd` with `--buttons '<inline_keyboard JSON>'` (one message per
+  question; `callback_data` = `ar:<AR12 | AR12.2>:<allow | deny | option number>`), then poll `waiting.json` every second.
+  The bot writes the answer with `reminder.py answer <code> --pick … | --text …`; the hook prints it:
+  `PermissionRequest` → `decision.behavior` allow / deny (+ `message`: the user's text); AskUserQuestion → `permissionDecision:
+  allow` + `updatedInput` = the original input + `answers {question: label(s) or text}`, so the box never opens. The wait is
+  removed once answered. No answer after `AWAY_WAIT_MIN` (240), `away off`, a send that fails (the example script refuses
+  `--buttons` on purpose), or a newer ask of the same session: no output, `remote` is dropped and it stays an ordinary wait.
+  `remind_waiting` skips waits with `remote` (the ask already went out). `UserPromptSubmit` in an attended, non-scheduled
+  session removes `away.json`: someone is at a keyboard. `answer` exits 3 when the code takes no answer; the bot then treats a
+  reply as an ordinary message. Tested 14/12/2026 with a real `claude -p` session (PermissionRequest: allow ran the command,
+  deny blocked it); AskUserQuestion does not exist in `claude -p`, so that path is covered by unit tests only.
+## 5. Scheduled runs (Claude Desktop scheduled tasks)
+A scheduled run starts like a session with a person (entrypoint `claude-desktop`, ATTENDED=1) and SessionStart runs before the
+prompt exists, so the session-start hook cannot tell: it still adds the `[agent-reminder]` block and records an offer
+(`offers`). What happened before the fix (12–13/12/2026): the scheduled run's offer hid the task from real sessions for 20
+minutes, also cancelled that task's push message (`needs_notify` took it as seen by the user: AR18 never got one), and the
+scheduled run called agent-reminder-manager and copied the relay line into its report.
+The fix: when the `UserPromptSubmit` hook sees a prompt starting with `<scheduled-task`, `scheduled_run()` withdraws every offer
+of that session (event `unoffered`), writes one `scheduled-task withdrew=…` line to `hook.log`, and adds context telling the
+scheduled run to ignore the session-start block. A scheduled run that stops to ask is still tracked as a waiting conversation.
+## 6. Push reminders
+- launchd `local.agent-reminder-notify` runs `reminder.py notify` every 5 minutes; one message merges waiting conversations and
+  follow-up tasks that are due.
+- Waiting conversations: reminded after 15 minutes, then 1 hour, then 4 hours of waiting (`REMIND_AFTER_MIN`); two reminders at
+  least 30 minutes apart; at most 3 times.
+- Merging: a notify run that already has a message going to a channel (the default channel or a route) also takes that
+  channel's conversations close to their next reminder: next reminder ≤ `PULL_AHEAD_MIN` (15) minutes away, waiting ≥
+  `PULL_FLOOR_MIN` (12) minutes, the 30-minute spacing still holds. So a first reminder comes at most 3 minutes early, a later
+  one at most 15 minutes early. With no message about to go out, nothing is pulled ahead. Reason (approved 13/12/2026): 4
+  conversations waiting at the same time produced 8 messages in 75 minutes, one conversation each; replaying that day's
+  `hook.log` with the new rule: 5 messages, still all 11 reminders. A 10-minute floor merges more but reminds 2 conversations
+  the user answered a minute later.
+- Follow-up tasks: reminded only once, when due, all tasks that just became due in one message with titles only. A task that was
+  already offered in a conversation after its due time is not pushed. Snoozing or changing the due time reminds again at the new
+  time. A failed send is retried next run.
+- Sent through `notify_cmd` in `config.json` (or the variable `AGENT_REMINDER_NOTIFY_CMD`). Without one nothing is sent: tasks
+  and conversations wait for the start of the next session.
+- The message is Telegram HTML (`<notify_cmd> --html`): a bold header with a count; one block per item with a bold name, `•`
+  lines (repo in `<code>`, waiting time / due time, reminder number) and the question in a `<blockquote>`; a 👉 line with what
+  to do at the end of each part; a clickable `/done_AR…` line. Content always goes through `html.escape`. The layout lives in
+  `tg_message()`.
+- Preview the message without sending it: `reminder.py notify --dry-run`.
+## 7. Per-repo channels (optional)
+`~/.claude-agent-reminder/routes.json` = `[{"name", "cwd", "cmd", "waits"?}]`.
+- A follow-up task whose `where` is inside `cwd` goes to `cmd`, with JSON `{"tasks": [{id, code, title, due, late}]}` on stdin.
+  The channel shows `code` (AR7) to the user, do not build `#id` yourself; exit 0 means sent; `--dry-run` is appended for
+  `notify --dry-run`. If the channel fails, the task waits for the next run.
+- A route with `"waits": true` also gets waiting conversations whose cwd is inside `cwd`, in a separate call:
+  `{"tasks": [], "waits": [{session, code, title, repo, kind, question, waited, nth, of}]}`. Without the flag, conversations
+  stay on the default channel (a script that reads only `tasks` would exit 0 without sending).
+- A route's bot does not handle `/done`: its messages say how to report done on the default bot. So only add a route when that
+  bot can report done; otherwise keep every AR message on the default channel so the user does not have to switch bots.
+## 8. Environment variables
+- `AGENT_REMINDER_OFF=1`: hooks off for one session.
+- `AGENT_REMINDER_FORCE=1`: run the hooks in `claude -p` too (for testing).
+- `AGENT_REMINDER_HOME=<dir>`: a separate store (for testing).
+- `AGENT_REMINDER_NOTIFY_CMD=<command>`: use another notify command (for testing).
+## 9. Tests
+At the repo root: `python3 -m unittest tests.test_agent_reminder`. Hooks run with `/usr/bin/python3` (3.9), so run the tests
+with it too before committing.
