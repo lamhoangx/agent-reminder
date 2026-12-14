@@ -91,6 +91,29 @@ class ClaudeMd(unittest.TestCase):
 
 
 class Cli(unittest.TestCase):
+    def test_codex_install_is_idempotent_and_preserves_store(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"CODEX_HOME": d}):
+            self.assertEqual(self.run_main("setup", "--codex")[0], 0)
+            self.assertEqual(self.run_main("setup", "--codex")[0], 0)
+            self.assertIn("✓", self.run_main("status", "--codex")[1])
+            self.assertTrue((Path(d) / "skills/agent-reminder/scripts/reminder.py").is_file())
+            self.assertEqual(self.run_main("uninstall", "--codex")[0], 0)
+            self.assertFalse((Path(d) / "skills/agent-reminder").exists())
+
+    def test_anonymous_sessions_cannot_both_claim(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = dict(os.environ, AGENT_REMINDER_HOME=d)
+            env.pop("CLAUDE_CODE_SESSION_ID", None)
+            def run(*args):
+                return subprocess.run([sys.executable, str(SCRIPTS / "reminder.py"), *args], env=env,
+                                      capture_output=True, text=True)
+            self.assertEqual(run("add", "--title", "test", "--due", "now", "--context", "test", "--run", "test").returncode, 0)
+            self.assertEqual(run("claim", "AR1").returncode, 0)
+            self.assertEqual(run("claim", "AR1").returncode, 2)
+            self.assertEqual(run("release", "AR1").returncode, 0)
+            self.assertEqual(run("claim", "AR1").returncode, 0)
+
     def run_main(self, *argv):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):

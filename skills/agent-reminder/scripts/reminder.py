@@ -396,7 +396,7 @@ def cmd_claim(a):
     sid = session_id()
     with store(write=True) as data:
         t = find(data, a.id)
-        if t["status"] == "running" and not is_stale(t) and (t.get("claimed") or {}).get("session") != sid:
+        if t["status"] == "running" and not is_stale(t) and (not sid or (t.get("claimed") or {}).get("session") != sid):
             c = t["claimed"]
             die("%s is running in session %s since %s" % (task_label(t), c.get("session"), when(c["at"])))
         if t["status"] not in OPEN:

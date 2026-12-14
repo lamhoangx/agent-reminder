@@ -30,6 +30,12 @@ session B: agent-reminder-manager agent       → quick read-only precheck → d
 
 ## Install
 
+### Codex / GPT
+
+Run `./install.sh setup --codex` and start a new Codex session. Use `$agent-reminder` or ask to manage a local AR task. `./install.sh status --codex` checks the link; `./install.sh uninstall --codex` removes only that link. `CODEX_HOME` changes the installation directory. The Codex skill shares the existing task store with Claude, but does not install Codex hooks, track Codex conversations, start background notifications, or relay answers. Existing Claude notification settings are untouched. A local task is not a guaranteed scheduled notification; use the available scheduling tool for that.
+
+### Claude Code
+
 ```bash
 git clone https://github.com/lamhoangx/agent-reminder.git
 cd agent-reminder

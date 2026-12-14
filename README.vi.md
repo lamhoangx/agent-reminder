@@ -19,6 +19,8 @@ Mỗi việc và mỗi conversation có một mã `AR7`, luôn kèm tên convers
 
 ## Cài
 
+Cài cho Codex/GPT bằng `./install.sh setup --codex`, rồi mở phiên Codex mới. Kiểm tra bằng `./install.sh status --codex`, gỡ bằng `./install.sh uninstall --codex`. Skill dùng chung kho việc với Claude, nhưng chưa cài hook Codex, chưa theo dõi hội thoại Codex, không tự bật thông báo nền hay chuyển câu trả lời. Cấu hình thông báo Claude hiện tại không đổi; việc lưu trong kho không bảo đảm có thông báo đúng giờ.
+
 Cần Claude Code và `/usr/bin/python3` (3.9 trở lên, chỉ dùng thư viện chuẩn). Mới thử trên macOS; tin đẩy dùng launchd nên
 chỉ có trên macOS.
 

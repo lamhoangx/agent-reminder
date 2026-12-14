@@ -33,6 +33,7 @@ SKILL_SRC = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))  # <rep
 REPO = os.path.dirname(os.path.dirname(SKILL_SRC))
 AGENT_FILE = NAME + "-manager.md"
 AGENT_SRC = os.path.join(REPO, "agents", AGENT_FILE)
+CODEX_SKILL_SRC = os.path.join(REPO, "codex", "agent-reminder")
 PY = "/usr/bin/python3"
 MARK = "/skills/%s/scripts/reminder.py" % NAME  # a hook whose command contains this belongs to this skill
 LABEL = "local.%s-notify" % NAME
@@ -412,6 +413,17 @@ def cmd_update(check_only=False):
 def main(argv):
     cmd = argv[0] if argv else ""
     args = argv[1:]
+    if args == ["--codex"] and cmd in ("setup", "uninstall", "status"):
+        dst = os.path.join(os.path.expanduser(os.environ.get("CODEX_HOME") or "~/.codex"), "skills", NAME)
+        if cmd == "setup":
+            print("Codex skill: %s (%s)" % (dst, link(CODEX_SKILL_SRC, dst)))
+            print("Start a new Codex session to discover the skill. No Codex hooks were installed.")
+        elif cmd == "uninstall":
+            unlink(CODEX_SKILL_SRC, dst)
+            print("Codex skill unlinked if installed from this checkout; task store preserved.")
+        else:
+            print("%s Codex skill %s" % ("✓" if linked(CODEX_SKILL_SRC, dst) else "✗", dst))
+        return 0
     if cmd == "setup" and (args in ([], ["--no-telegram"], ["--telegram"]) or (len(args) == 2 and args[0] == "--notify-cmd")):
         notify_cmd = os.path.abspath(os.path.expanduser(args[1])) if args and args[0] == "--notify-cmd" else None
         if notify_cmd and not (os.path.isfile(notify_cmd) and os.access(notify_cmd, os.X_OK)):
