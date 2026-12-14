@@ -88,9 +88,20 @@ How the skill behaves in a session (the digest, the Run / Snooze / Drop question
 
 A conversation is waiting when its last message ends with a question (a `?` outside code and URLs, or a request such as "want me to…"), when an `AskUserQuestion` box is open, or when a permission prompt is showing. It stops waiting when you type, answer the box, or end the session. Waiting for more than 48 hours is forgotten. Hooks skip unattended runs (`claude -p`), tell scheduled tasks to ignore the start-of-session block, and never block a session: errors go to `~/.claude-agent-reminder/hook.log`.
 
+## Without Telegram (the default)
+
+`./install.sh setup` on its own sends nothing anywhere: no bot, no background job, nothing leaves your machine. Reminders show up inside Claude Code instead:
+
+- **Due tasks.** When you start a new session (or run `/clear`) after a task is due, Claude is told about it and asks you **Run now / Snooze / Drop**. A resumed session is not told.
+- **Waiting conversations.** The first reply of the next new session starts with one line naming the other conversations still waiting for you: their AR codes and what each one asks.
+- **Any time.** Ask Claude "what is still waiting for me" or "any follow-up tasks left", or run `reminder.py list` and `reminder.py waiting` yourself.
+- **Closing.** Tell Claude "AR7 done" in any session, or run `reminder.py done AR7 --result "…"`. `reminder.py waiting --clear AR12` stops reminding a conversation.
+
+What you miss without Telegram: a reminder while no session is open, and answering prompts from your phone (away mode). Add it later with `./install.sh setup --telegram`; `./install.sh setup --no-telegram` goes back to this.
+
 ## Telegram: reminders on your phone, answers from it (optional)
 
-Without this everything above still works; reminders just appear at the start of the next session. To get them on your phone and answer from it:
+To get reminders on your phone and answer from it:
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) and send it any message, so it may write to you. Find your own user id (for example with [@userinfobot](https://t.me/userinfobot)).
 2. Create `~/.claude-agent-reminder/telegram.env` and `chmod 600` it:

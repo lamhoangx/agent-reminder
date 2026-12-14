@@ -41,9 +41,26 @@ Claude Code đang chạy để nhận hook. Gỡ: `./install.sh uninstall` (gi�
 Clone có thay đổi hay commit cục bộ thì `update` không đụng vào và báo cách xử lý. Cập nhật xong, mở lại các phiên Claude Code
 đang chạy.
 
+## Không dùng Telegram (mặc định)
+
+Chỉ chạy `./install.sh setup` thì không gửi gì ra ngoài: không bot, không job chạy nền, không dữ liệu nào rời máy. Nhắc hiện
+ngay trong Claude Code:
+
+- **Việc chờ đến hạn.** Mở phiên mới (hoặc gõ `/clear`) sau giờ hạn thì Claude được báo và hỏi bạn **Chạy / Hoãn / Bỏ**.
+  Phiên mở lại (resume) thì không được báo.
+- **Conversation đang chờ bạn.** Câu trả lời đầu tiên của phiên mới mở bằng một dòng nêu các conversation khác đang chờ bạn:
+  mã AR và mỗi cái đang hỏi gì.
+- **Bất cứ lúc nào.** Hỏi Claude "còn gì đang chờ tôi" hay "còn việc chờ nào không", hoặc tự chạy `reminder.py list`,
+  `reminder.py waiting`.
+- **Đóng việc.** Nói "AR7 xong" trong phiên nào cũng được, hoặc chạy `reminder.py done AR7 --result "…"`.
+  `reminder.py waiting --clear AR12` thôi nhắc một conversation.
+
+Không có Telegram thì thiếu hai thứ: nhắc lúc không mở phiên nào, và trả lời từ điện thoại (chế độ vắng mặt). Thêm sau bằng
+`./install.sh setup --telegram`; `./install.sh setup --no-telegram` là quay về như trên.
+
 ## Telegram: nhắc trên điện thoại, trả lời từ điện thoại (tuỳ chọn)
 
-Không có thì mọi thứ vẫn chạy, chỉ là nhắc ở đầu phiên mới. Muốn nhận tin và trả lời từ điện thoại:
+Muốn nhận tin và trả lời từ điện thoại:
 
 1. Tạo bot với [@BotFather](https://t.me/BotFather), nhắn bot một tin bất kỳ (để bot được phép nhắn bạn). Lấy user id của
    bạn (vd qua [@userinfobot](https://t.me/userinfobot)).
