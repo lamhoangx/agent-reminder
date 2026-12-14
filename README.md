@@ -113,7 +113,7 @@ You can also give one repository its own channel with `~/.claude-agent-reminder/
 
 ## Answer from your phone (away mode)
 
-Away mode lets you answer a permission prompt or an `AskUserQuestion` box from Telegram instead of the terminal. It needs a notify command **and a bot that receives button taps** (see "Bot side" below); the example script cannot receive taps, so with it away mode falls back to the terminal at once.
+Away mode lets you answer a permission prompt, an `AskUserQuestion` box, or a question Claude ends its reply with, from Telegram instead of the terminal. It needs a notify command **and a bot that receives button taps** (see "Bot side" below); the example script cannot receive taps, so with it away mode falls back to the terminal at once.
 
 ```bash
 ~/.claude/skills/agent-reminder/scripts/reminder.py away on     # or /away in your bot
@@ -125,6 +125,7 @@ While it is on, in every Claude Code conversation on this machine:
 - a permission prompt is sent with **Allow** / **Deny** buttons. Replying to the message with text denies the request and passes your words to Claude ("push to a branch instead");
 - when Claude Code offers a "don't ask again" choice for the request, a third button **Always allow** applies it: the rule or folder Claude Code suggests (the message names it, and whether it lasts for this session or is saved in the project). It never changes the permission mode;
 - an `AskUserQuestion` box is sent as one message per question, one button per option. A reply with your own text, or with option numbers such as `1,3`, also works;
+- a reply that ends with a question (the same rule as "waiting", above) is sent with the end of the reply and **Yes** / **No** buttons. Reply to the message in your own words to say anything else: Claude gets your answer and goes on as if you had typed it;
 - the conversation waits for your answer. After 4 hours without one, after `away off`, or if the message could not be sent, the terminal asks as usual. Nothing is ever allowed by default.
 
 Each ask gets its own code (`AR12`, or `AR12.2` for question 2), so a button on an older message never answers a newer one.
@@ -132,7 +133,7 @@ Each ask gets its own code (`AR12`, or `AR12.2` for question 2), so a button on 
 **Bot side.** Buttons carry `callback_data` of the form `ar:<code>:<pick>`, and the notify command gets them as an extra argument: `<script> --html "<message>" --buttons '<inline_keyboard JSON>'`. A script that cannot show them must exit non-zero. Your bot, after checking that the tap or reply comes from you:
 
 ```bash
-reminder.py answer AR12 --pick allow            # a button: allow | always | deny | an option number
+reminder.py answer AR12 --pick allow            # a button: allow | always | deny | yes | no | an option number
 reminder.py answer AR12.2 --text "your words"   # a reply to the message: the first AR code in it is the target
 ```
 

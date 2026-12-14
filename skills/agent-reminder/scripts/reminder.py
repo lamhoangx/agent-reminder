@@ -782,6 +782,8 @@ def cmd_track(a):
                   if s != sid and e.get("code_id") and not e.get("about_task")]
         q = ask_text(d.get("last_assistant_message"), others)
         entry = q and {"kind": "question", "text": q}
+        if q and is_away():   # the reply on Telegram goes back to Claude as the Stop hook's block reason
+            remote = {"reply": True, "message": (d.get("last_assistant_message") or "")[-REPLY_TAIL:]}
     elif ev == "PreToolUse" and d.get("tool_name") == "AskUserQuestion":
         inp = d.get("tool_input") or {}
         qs = [x.get("question", "") for x in inp.get("questions") or []]
@@ -1098,8 +1100,10 @@ def cmd_notify(a):
 
 
 # ---------- Away mode: answer from Telegram ----------
-# `away on` (or /away in the bot): a permission dialog or an AskUserQuestion of any conversation on this machine
-# goes to Telegram with answer buttons, and the hook (PermissionRequest / PreToolUse) waits for the answer. The
+# `away on` (or /away in the bot): a permission dialog, an AskUserQuestion, or a reply that ends with a question, of any
+# conversation on this machine, goes to Telegram with answer buttons, and the hook (PermissionRequest / PreToolUse /
+# Stop) waits for the answer. A Stop hook answers by blocking the stop with the user's words as the reason, so
+# Claude goes on as if they had typed them. The
 # bot that receives the tap or reply runs `answer`, which writes it into the wait; the hook prints it as its
 # decision. No answer within AWAY_WAIT_MIN, away mode turned off, or the send failed: the hook prints nothing and
 # the terminal asks as usual. Nothing is ever allowed by default. Typing in any conversation turns away mode off.
@@ -1107,6 +1111,7 @@ def cmd_notify(a):
 AWAY = os.path.join(HOME, "away.json")
 AWAY_WAIT_MIN = 240   # install.py gives these hooks a timeout a little longer: keep them in step
 AWAY_POLL_S = 1
+REPLY_TAIL = 1500   # how much of the reply ending in a question the Telegram message shows
 TARGET = re.compile(r"#?%s(\d+)(?:\.(\d+))?" % CODE_PREFIX, re.I)   # AR12, or AR12.2: question 2 of AR12
 
 
@@ -1147,6 +1152,14 @@ def remote_messages(e):
     as the first AR code of the message)."""
     c, r = code(e["code_id"]), e["remote"]
     head = lambda tag, icon: "%s <b>%s · %s</b>\n• <code>%s</code>" % (icon, tag, tg(conv_name(e)), tg(e.get("repo") or "?"))
+    if r.get("reply"):
+        tail = r.get("message") or ""
+        text = "\n".join([head(c, "💬") + " · asks you",
+                          "<blockquote expandable>%s%s</blockquote>" % ("… " if len(tail) >= REPLY_TAIL else "", tg(tail)),
+                          "❓ <b>%s</b>" % tg(e.get("text")),
+                          "👉 Reply to this message with your answer: Claude gets it as if you typed it. Or tap Yes / No."])
+        return [(text, [[{"text": "✅ Yes", "callback_data": "ar:%s:yes" % c},
+                         {"text": "⛔ No", "callback_data": "ar:%s:no" % c}]])]
     if e["kind"] == "permission":
         inp = r["input"]
         text = "\n".join([head(c, "🔐") + " · wants to use <b>%s</b>" % tg(r["tool"])] +
@@ -1178,6 +1191,9 @@ def remote_messages(e):
 def remote_decision(e):
     """The hook output once the user has answered everything on Telegram, else None."""
     r = e.get("remote") or {}
+    if r.get("reply"):
+        return r.get("answer") and {"decision": "block", "reason": "The user is away and answered your question from "
+                                                                     "their phone: " + r["answer"]}
     if e.get("kind") == "permission":
         return r.get("answer") and {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": r["answer"]}}
     qs, got = r["input"]["questions"], r.get("answers") or {}
@@ -1238,7 +1254,12 @@ def cmd_answer(a):
         if not r:
             die("%s is not waiting for an answer from Telegram (already answered, timed out or closed): "
                 "answer it in its terminal" % code(n), status=3)
-        if e["kind"] == "permission":
+        if r.get("reply"):
+            said = text or {"yes": "Yes.", "no": "No."}.get(a.pick or "")
+            if not said:
+                die("%s takes a text reply, or yes / no" % code(n))
+            r["answer"] = said
+        elif e["kind"] == "permission":
             if text:
                 r["answer"], said = {"behavior": "deny", "message": "The user answered from Telegram instead of "
                                                                     "allowing this: " + text}, "denied, your reply passed on"
@@ -1484,7 +1505,7 @@ def main(argv=None):
     s = sub.add_parser("answer", help="answer an away-mode ask (run by the Telegram bot)")
     s.add_argument("target", help="AR12, or AR12.2 for question 2")
     g = s.add_mutually_exclusive_group(required=True)
-    g.add_argument("--pick", help="allow | always | deny | option number")
+    g.add_argument("--pick", help="allow | always | deny | option number | yes | no")
     g.add_argument("--text", help="a typed answer (permission: deny and pass the words on)")
     s.set_defaults(fn=cmd_answer)
 

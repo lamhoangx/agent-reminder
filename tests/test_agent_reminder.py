@@ -721,6 +721,30 @@ class Away(unittest.TestCase):
         self.assertEqual(out["updatedInput"]["questions"], self.QUESTION["questions"])
         self.assertEqual(out["updatedInput"]["answers"], {"Which database?": "Postgres", "Which extras?": "Auth, Search"})
 
+    def test_question_at_the_end_of_a_reply_answered_in_words(self):
+        self.run_r("away", "on")
+        msg = "Đã build xong bản 3.2.0, test xanh.\n\nPush lên main luôn không?"
+        p = self.start("Stop", last_assistant_message=msg)
+        (argv,) = self.wait_sent(1)
+        self.assertIn("<blockquote expandable>Đã build xong", argv[1])
+        self.assertIn("❓ <b>Push lên main luôn không?</b>", argv[1])
+        self.assertEqual([b["callback_data"] for b in json.loads(argv[3])[0]], ["ar:AR1:yes", "ar:AR1:no"])
+        self.run_r("answer", "AR1", "--pick", "allow", status=2)        # not a permission
+        self.assertIn("AR1: push lên nhánh release", self.run_r("answer", "AR1", "--text", "push lên nhánh release").stdout)
+        out = self.finish(p)
+        self.assertEqual(out["decision"], "block")
+        self.assertTrue(out["reason"].endswith("from their phone: push lên nhánh release"))
+        self.assertEqual(json.loads((self.home / "waiting.json").read_text())["sessions"], {})
+
+    def test_yes_button_and_no_question_no_wait(self):
+        self.run_r("away", "on")
+        self.assertIsNone(self.finish(self.start("Stop", last_assistant_message="Done, all tests pass.")))
+        self.assertFalse((self.home / "sent.jsonl").exists())
+        p = self.start("Stop", last_assistant_message="Want me to push?")
+        self.wait_sent(1)
+        self.run_r("answer", "AR1", "--pick", "yes")
+        self.assertTrue(self.finish(p)["reason"].endswith(": Yes."))
+
     def test_away_off_leaves_it_to_the_terminal(self):
         self.run_r("away", "on")
         p = self.permission()

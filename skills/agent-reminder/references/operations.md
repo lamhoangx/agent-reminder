@@ -32,7 +32,7 @@ A task `running` for more than 6 hours counts as stuck and is offered again. A t
 - `SessionStart` matcher `startup|clear` → `reminder.py hook`. Only sessions with a person at them (`claude -p`, ATTENDED=0, is skipped).
 - `Stop`, `UserPromptSubmit`, `SessionEnd`, `PreToolUse` / `PostToolUse` matcher `AskUserQuestion`, `Notification`
   matcher `permission_prompt|elicitation_dialog`, `PermissionRequest` (all tools) → `reminder.py track`.
-- `PreToolUse` (AskUserQuestion) and `PermissionRequest` have a timeout of 4 h 2 min (`install.py AWAY_TIMEOUT`, one step
+- `Stop`, `PreToolUse` (AskUserQuestion) and `PermissionRequest` have a timeout of 4 h 2 min (`install.py AWAY_TIMEOUT`, one step
   above `reminder.py AWAY_WAIT_MIN`): in away mode they wait for the answer from Telegram. Otherwise they return at once.
 - Hooks never block a session: errors only go to `hook.log`.
 ## 4. Tracking waiting conversations
@@ -69,6 +69,10 @@ A task `running` for more than 6 hours counts as stuck and is offered again. A t
   and `PreToolUse` AskUserQuestion record the wait with a `remote` part and a NEW AR code (never inherited, so a button on an
   older message cannot answer it), send it through `notify_cmd` with `--buttons '<inline_keyboard JSON>'` (one message per
   question; `callback_data` = `ar:<AR12 | AR12.2>:<allow | deny | option number>`), then poll `waiting.json` every second.
+  `Stop` with a question (`ask_text`, same rule as waiting) does the same with `remote.reply`: the message shows the last
+  `REPLY_TAIL` (1500) characters in an expandable blockquote, the question, Yes / No buttons; a text reply or Yes / No comes
+  back as `{"decision": "block", "reason": "The user is away and answered your question from their phone: …"}`, so Claude
+  goes on (Claude Code caps consecutive Stop blocks, so a long back-and-forth ends in the terminal).
   The bot writes the answer with `reminder.py answer <code> --pick … | --text …`; the hook prints it:
   `PermissionRequest` → `decision.behavior` allow / deny (+ `message`: the user's text); Always allow → allow +
   `updatedPermissions` = the request's `permission_suggestions` that add allow rules or folders (`always_options`; `setMode`,
@@ -82,6 +86,7 @@ A task `running` for more than 6 hours counts as stuck and is offered again. A t
   deny blocked it; Always allow on a Read outside the working folder applied `Read(//dir/**)` for the session and the second
   Read in that folder did not ask). Claude Code 2.1.310 suggests only "folder X for this session" for a Bash `touch`, which does
   not stop the next `touch` from asking: Always allow gives exactly what Claude Code suggests, nothing more.
+  Stop: `claude -p` asked "Red or Blue?", the text answer "Blue" came back and the run ended with `COLOR=Blue`.
   AskUserQuestion does not exist in `claude -p`, so that path is covered by unit tests only.
 ## 5. Scheduled runs (Claude Desktop scheduled tasks)
 A scheduled run starts like a session with a person (entrypoint `claude-desktop`, ATTENDED=1) and SessionStart runs before the

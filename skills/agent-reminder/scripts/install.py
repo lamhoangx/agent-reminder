@@ -38,11 +38,12 @@ STORE = os.path.expanduser(os.environ.get("AGENT_REMINDER_HOME", "~/.claude-agen
 CONFIG = os.path.join(STORE, "config.json")  # {"notify_cmd": push script, "script": installed reminder.py}
 BACKUP_SUFFIX = ".bak-" + NAME
 
-AWAY_TIMEOUT = 240 * 60 + 120   # away mode waits up to reminder.py AWAY_WAIT_MIN for the Telegram answer
+AWAY_TIMEOUT = 240 * 60 + 120   # away mode waits up to reminder.py AWAY_WAIT_MIN for the Telegram answer;
+                                # these hooks return at once when away mode is off
 
 HOOKS = [  # (event, matcher, reminder.py subcommand, timeout in seconds)
     ("SessionStart", "startup|clear", "hook", 10),
-    ("Stop", None, "track", 5),
+    ("Stop", None, "track", AWAY_TIMEOUT),   # in away mode a question at the end of a reply waits for the answer
     ("UserPromptSubmit", None, "track", 5),
     ("SessionEnd", None, "track", 5),
     ("PreToolUse", "AskUserQuestion", "track", AWAY_TIMEOUT),
