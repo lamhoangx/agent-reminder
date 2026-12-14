@@ -31,7 +31,7 @@ session B: agent-reminder-manager agent       → quick read-only precheck → d
 ## Install
 
 ```bash
-git clone https://github.com/OWNER/agent-reminder.git
+git clone https://github.com/lamhoangx/agent-reminder.git
 cd agent-reminder
 ./install.sh setup
 ```

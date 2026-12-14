@@ -23,7 +23,7 @@ Cần Claude Code và `/usr/bin/python3` (3.9 trở lên, chỉ dùng thư việ
 chỉ có trên macOS.
 
 ```bash
-git clone <url repo này> agent-reminder && cd agent-reminder
+git clone https://github.com/lamhoangx/agent-reminder.git && cd agent-reminder
 ./install.sh setup
 ```
 
