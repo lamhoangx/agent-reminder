@@ -122,7 +122,7 @@ While it is on, in every Claude Code conversation on this machine:
 - a permission prompt is sent with **Allow** / **Deny** buttons. Replying to the message with text denies the request and passes your words to Claude ("push to a branch instead");
 - when Claude Code offers a "don't ask again" choice for the request, a third button **Always allow** applies it: the rule or folder Claude Code suggests (the message names it, and whether it lasts for this session or is saved in the project). It never changes the permission mode;
 - an `AskUserQuestion` box is sent as one message per question, one button per option. A reply with your own text, or with option numbers such as `1,3`, also works;
-- a reply that ends with a question (the same rule as "waiting", above) is sent with the end of the reply and **Yes** / **No** buttons. Reply to the message in your own words to say anything else: Claude gets your answer and goes on as if you had typed it;
+- a reply that ends with a question (the same rule as "waiting", above) is sent with the end of the reply and **Yes** / **No** buttons. Reply to the message in your own words to say anything else: Claude gets your answer and goes on. Claude Code delivers it as hook feedback, not as your message, so for an irreversible step (push, deploy) the skill tells Claude to ask again with a choice box, whose answer counts as yours;
 - the conversation waits for your answer. After 4 hours without one, after `away off`, or if the message could not be sent, the terminal asks as usual. Nothing is ever allowed by default.
 
 Each ask gets its own code (`AR12`, or `AR12.2` for question 2), so a button on an older message never answers a newer one.

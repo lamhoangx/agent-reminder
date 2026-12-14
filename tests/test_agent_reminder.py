@@ -753,6 +753,17 @@ class Away(unittest.TestCase):
         self.assertNotIn("remote", entry)                                 # an ordinary wait now, reminded as usual
         self.assertIn("not waiting for an answer from Telegram", self.run_r("answer", "AR1", "--pick", "allow", status=3).stderr)
 
+    def test_esc_kills_the_hook_then_a_tap_is_not_an_answer(self):
+        self.run_r("away", "on")
+        p = self.permission()
+        self.wait_sent(1)
+        p.kill()                                                          # Esc: no clean-up runs
+        p.wait()
+        self.assertIn("not waiting", self.run_r("answer", "AR1", "--pick", "allow", status=3).stderr)
+        rem = load("reminder")
+        entry = json.loads((self.home / "waiting.json").read_text())["sessions"]["aaaa1111"]
+        self.assertFalse(rem.remote_live(entry))                         # reminded again like any wait
+
     def test_not_away_or_send_failed_returns_at_once(self):
         self.assertIsNone(self.finish(self.permission()))
         self.assertFalse((self.home / "waiting.json").exists())

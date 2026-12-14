@@ -811,7 +811,8 @@ def cmd_track(a):
         if about:
             entry["about_task"] = about
         if remote:
-            entry["remote"] = remote   # gets a new code below: a button on an older message must not answer it
+            # A new code below: a button on an older message must not answer it. pid: see remote_live.
+            entry["remote"] = dict(remote, pid=os.getpid())
     with wait_store(write=True) as w:
         if entry:
             old = w["sessions"].get(sid) or {}
@@ -974,7 +975,7 @@ def remind_waiting(e, ref, ahead=0):
     sleep must not fire 3 messages at once)."""
     sent = e.get("reminded") or []
     n = len(sent)
-    return not e.get("remote") and n < len(REMIND_AFTER_MIN) and \
+    return not remote_live(e) and n < len(REMIND_AFTER_MIN) and \
         ref - parse_ts(e["since"]) >= dt.timedelta(minutes=max(REMIND_AFTER_MIN[n] - ahead, PULL_FLOOR_MIN)) and \
         (not sent or ref - parse_ts(sent[-1]) >= dt.timedelta(minutes=30))
 
@@ -1119,6 +1120,23 @@ def is_away():
     return os.path.exists(AWAY)
 
 
+def remote_live(e):
+    """An away-mode ask whose hook is still waiting. Esc in the session kills the hook before it can clean up
+    (seen 14/12/2026), so the wait keeps its `remote` part: without this check a tap afterwards was taken as an
+    answer nobody reads, and the conversation got no reminders until the user typed."""
+    r = e.get("remote")
+    if not r:
+        return False
+    try:
+        if r.get("pid"):
+            os.kill(r["pid"], 0)
+    except ProcessLookupError:
+        return False
+    except OSError:   # alive, owned by someone else
+        pass
+    return True
+
+
 def tool_brief(inp):
     for k in ("command", "file_path", "url", "path", "pattern", "plan", "prompt", "query"):
         if inp.get(k):
@@ -1250,7 +1268,7 @@ def cmd_answer(a):
     with wait_store(write=True) as w:
         sid = waiting_by_code(w, n)
         e = w["sessions"][sid] if sid else {}
-        r = e.get("remote")
+        r = remote_live(e) and e["remote"]
         if not r:
             die("%s is not waiting for an answer from Telegram (already answered, timed out or closed): "
                 "answer it in its terminal" % code(n), status=3)

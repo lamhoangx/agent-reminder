@@ -72,7 +72,8 @@ mọi conversation Claude Code trên máy này:
   hay lưu vào project); không bao giờ đổi chế độ quyền;
 - hỏi chọn (`AskUserQuestion`): mỗi câu một tin, mỗi lựa chọn một nút; reply bằng chữ hay số thứ tự (`1,3`) cũng được;
 - câu trả lời của Claude kết thúc bằng câu hỏi (cùng luật "đang chờ" ở trên): gửi đoạn cuối câu trả lời kèm nút **Yes** / **No**;
-  reply tin bằng chữ để trả lời khác, Claude nhận câu đó và làm tiếp như bạn gõ trong terminal;
+  reply tin bằng chữ để trả lời khác, Claude nhận câu đó và làm tiếp. Claude Code chuyển câu đó như phản hồi của hook, không
+  phải tin bạn gõ, nên với bước không đảo ngược được (push, deploy) skill dặn Claude hỏi lại bằng hộp chọn;
 - conversation chờ câu trả lời. Quá 4 giờ, tắt chế độ, hoặc gửi tin không được thì terminal hỏi như thường. Không bao giờ tự cho phép.
 
 Cần notify command hiện được nút (`--buttons '<JSON inline_keyboard>'`) **và bot nhận lượt bấm**: bot kiểm người bấm là bạn rồi

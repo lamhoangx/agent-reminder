@@ -75,7 +75,10 @@ A task `running` for more than 6 hours counts as stuck and is offered again. A t
   `Stop` with a question (`ask_text`, same rule as waiting) does the same with `remote.reply`: the message shows the last
   `REPLY_TAIL` (1500) characters in an expandable blockquote, the question, Yes / No buttons; a text reply or Yes / No comes
   back as `{"decision": "block", "reason": "The user is away and answered your question from their phone: …"}`, so Claude
-  goes on (Claude Code caps consecutive Stop blocks, so a long back-and-forth ends in the terminal).
+  goes on (Claude Code caps consecutive Stop blocks, so a long back-and-forth ends in the terminal). Claude Code shows it as
+  "Stop hook feedback" and tells the model hook text is not a message or approval from the user (seen live 14/12/2026), so
+  SKILL.md has the agent ask an irreversible step again through AskUserQuestion. Esc while a hook waits kills it (no
+  leftover process) before its clean-up: `remote.pid` lets `answer` (exit 3) and `remind_waiting` see the hook is gone.
   The bot writes the answer with `reminder.py answer <code> --pick … | --text …`; the hook prints it:
   `PermissionRequest` → `decision.behavior` allow / deny (+ `message`: the user's text); Always allow → allow +
   `updatedPermissions` = the request's `permission_suggestions` that add allow rules or folders (`always_options`; `setMode`,
