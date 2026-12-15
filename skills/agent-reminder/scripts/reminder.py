@@ -527,14 +527,18 @@ def cmd_where(a):
 # notify reminds on Telegram per REMIND_AFTER_MIN; SessionStart of a new session lists them.
 
 WAITING = os.path.join(HOME, "waiting.json")
-REMIND_AFTER_MIN = (5, 60, 240)   # reminders 1, 2, 3, in minutes since the session started waiting (first: 5, user 15/12/2026)
+REMIND_AFTER_MIN = (5, 15, 45)   # reminders 1, 2, 3, in minutes since the session started waiting (user 15/12/2026; was 10, 60, 240)
+# Two reminders of one wait at least this far apart, so a Mac waking from sleep does not send all three at once:
+# the shortest step of REMIND_AFTER_MIN (it was 30 for 60 and 240, which would push 15 and 45 to 35 and 65).
+REMIND_GAP_MIN = 10
 # A message already going out to a channel also takes the waits of that channel whose next reminder is at most
 # PULL_AHEAD_MIN away, never one younger than PULL_FLOOR_MIN: the floor equals the first reminder, so a first
-# reminder never comes early; later ones up to 15. 13/12/2026 four conversations waiting made 8 messages in
-# 75 minutes, one conversation each; hook.log replayed with pulling: 5 messages, the same 11 reminders. A floor
-# of 10 (first reminder 15) merged more but reminded 2 waits the user answered a minute later; the floor stays at
-# the first reminder (it was 12 for 15, 7 for 10) instead of 2, which would remind questions 2 minutes old.
-PULL_AHEAD_MIN = 15
+# reminder never comes early; later ones at most 10 minutes (15 with reminders at 60 and 240; with 45 that would
+# bring the third to minute 30). 13/12/2026 four conversations waiting made 8 messages in 75 minutes, one
+# conversation each; hook.log replayed with pulling: 5 messages, the same 11 reminders. A floor of 10 (first
+# reminder 15) merged more but reminded 2 waits the user answered a minute later; the floor stays at the first
+# reminder (it was 12 for 15, 7 for 10) instead of 2, which would remind questions 2 minutes old.
+PULL_AHEAD_MIN = 10
 PULL_FLOOR_MIN = 5
 WAITING_DROP_H = 48
 ASK_WORDS = re.compile(  # phrases asking the user to decide, without a "?" (Vietnamese and English)
@@ -1035,13 +1039,13 @@ def wait_quote(e):
 
 def remind_waiting(e, ref, ahead=0):
     """Reminder n once the wait reaches REMIND_AFTER_MIN[n] minutes (`ahead` minutes early when a message goes
-    out anyway, never before PULL_FLOOR_MIN), at least 30 minutes after the previous one (a Mac waking from
-    sleep must not fire 3 messages at once)."""
+    out anyway, never before PULL_FLOOR_MIN), at least REMIND_GAP_MIN minutes after the previous one (a Mac
+    waking from sleep must not fire 3 messages at once)."""
     sent = e.get("reminded") or []
     n = len(sent)
     return not remote_live(e) and n < len(REMIND_AFTER_MIN) and \
         ref - parse_ts(e["since"]) >= dt.timedelta(minutes=max(REMIND_AFTER_MIN[n] - ahead, PULL_FLOOR_MIN)) and \
-        (not sent or ref - parse_ts(sent[-1]) >= dt.timedelta(minutes=30))
+        (not sent or ref - parse_ts(sent[-1]) >= dt.timedelta(minutes=REMIND_GAP_MIN))
 
 
 def send(argv, stdin=None):

@@ -106,13 +106,15 @@ scheduled run to ignore the session-start block. A scheduled run that stops to a
 ## 6. Push reminders
 - launchd `local.agent-reminder-notify` runs `reminder.py notify` every 5 minutes; one message merges waiting conversations and
   follow-up tasks that are due.
-- Waiting conversations: reminded after 5 minutes, then 1 hour, then 4 hours of waiting (`REMIND_AFTER_MIN`; the first was 15
-  until 14/12/2026, then 10 until 15/12/2026, both changed at the user's request); two reminders at least 30 minutes apart;
-  at most 3 times. notify runs every 5 minutes, so a first reminder arrives 5 to 10 minutes into the wait.
+- Waiting conversations: reminded after 5, 15 and 45 minutes of waiting (`REMIND_AFTER_MIN`, set by the user 15/12/2026;
+  before: 15 min, 1 h, 4 h until 14/12, then 10 min, 1 h, 4 h, then 5 min, 1 h, 4 h); two reminders at least
+  `REMIND_GAP_MIN` (10) minutes apart, the shortest step (it was 30, which would push 15 and 45 to 35 and 65); at most 3
+  times. notify runs every 5 minutes, so each reminder arrives up to 5 minutes after its mark.
 - Merging: a notify run that already has a message going to a channel (the default channel or a route) also takes that
-  channel's conversations close to their next reminder: next reminder ≤ `PULL_AHEAD_MIN` (15) minutes away, waiting ≥
-  `PULL_FLOOR_MIN` (5) minutes, the 30-minute spacing still holds. The floor equals the first reminder, so a first reminder
-  is never early; a later one comes at most 15 minutes early. With no message about to go out, nothing is pulled ahead.
+  channel's conversations close to their next reminder: next reminder ≤ `PULL_AHEAD_MIN` (10) minutes away, waiting ≥
+  `PULL_FLOOR_MIN` (5) minutes, the 10-minute spacing still holds. The floor equals the first reminder, so a first reminder
+  is never early; a later one comes at most 10 minutes early (it was 15 with reminders at 1 h and 4 h; with 45 that would
+  bring the third to minute 30). With no message about to go out, nothing is pulled ahead.
   Reason (approved 13/12/2026): 4 conversations waiting at the same time produced 8 messages in 75 minutes, one conversation
   each; replaying that day's `hook.log` with the new rule: 5 messages, still all 11 reminders. A 10-minute floor (first
   reminder at 15) merges more but reminds 2 conversations the user answered a minute later. The floor was 3 minutes under the

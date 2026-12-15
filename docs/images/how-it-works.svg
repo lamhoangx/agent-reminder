@@ -77,7 +77,7 @@
   <rect x="246" y="234" width="186" height="120" rx="10" fill="#f6f8fa" stroke="#fb8f44" stroke-dasharray="6 4"/>
   <circle cx="266" cy="256" r="11" fill="#bc4c00"/>
   <text x="266" y="260.5" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">2</text>
-  <text x="284" y="261" font-size="14" font-weight="700" fill="#1f2328">5 min · 1 h · 4 h</text>
+  <text x="284" y="261" font-size="14" font-weight="700" fill="#1f2328">5 · 15 · 45 min</text>
   <text x="260" y="290" font-size="13" fill="#424a53">Push to your phone</text>
   <text x="260" y="310" font-size="13" fill="#424a53">(Telegram), at most</text>
   <text x="260" y="330" font-size="13" fill="#424a53">three reminders</text>

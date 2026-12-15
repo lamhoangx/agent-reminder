@@ -111,7 +111,7 @@ More: [SKILL.md](skills/agent-reminder/SKILL.md) (how the skill behaves in a ses
 
 Without Telegram (the default) **nothing leaves your machine**: reminders show up only inside Claude Code. With Telegram you also get:
 
-- **Reminders while no session is open:** a waiting conversation after 5 min, 1 h and 4 h; a due task once. Everything goes in one merged message.
+- **Reminders while no session is open:** a waiting conversation after 5, 15 and 45 min; a due task once. Everything goes in one merged message.
 - **Away mode:** answer permission prompts, choice boxes and Claude's questions from your phone.
 
 ![A reminder and an away-mode prompt on Telegram](docs/images/telegram.svg)
