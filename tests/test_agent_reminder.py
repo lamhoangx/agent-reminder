@@ -530,7 +530,7 @@ class Codes(unittest.TestCase):
 
     def test_message_going_out_takes_waits_close_to_due(self):
         """13/12: 4 waiting conversations made 8 messages in 75 minutes. A message going out anyway takes the
-        waits whose reminder is near (first reminder, due at 10: from 7 minutes; later ones: up to 15 minutes early)."""
+        waits whose reminder is near (later reminders: up to 15 minutes early; a first reminder, due at 5, never early)."""
         def wait_min(sid, mins, reminded_min=()):
             self.ask(sid, "Chọn A hay B?")
             p = Path(self.tmp.name, "waiting.json")
@@ -538,14 +538,13 @@ class Codes(unittest.TestCase):
             ago = lambda m: (datetime.now().astimezone() - timedelta(minutes=m)).isoformat(timespec="seconds")
             w["sessions"][sid].update(since=ago(mins), reminded=[ago(m) for m in reminded_min])
             p.write_text(json.dumps(w))
-        wait_min("near1111", 8)                                                       # first reminder due at 10
+        wait_min("near1111", 50, reminded_min=(35,))                                  # 2nd reminder due at 60
+        wait_min("young333", 4)                                                       # first reminder due at 5
         self.assertEqual(self.run_r("notify").stdout, "")                             # nothing else going out: waits
         wait_min("due22222", 20)                                                      # due now
-        wait_min("young333", 5)                                                       # under 7: too young to pull
-        wait_min("second44", 50, reminded_min=(35,))                                  # 2nd reminder due at 60: pulled
         wait_min("recent55", 55, reminded_min=(20,))                                  # last reminder 20 min ago: not
         out = self.run_r("notify").stdout
-        for sid in ("near1111", "due22222", "second44"):
+        for sid in ("near1111", "due22222"):
             self.assertIn(sid, out)
         for sid in ("young333", "recent55"):
             self.assertNotIn(sid, out)
@@ -564,7 +563,7 @@ class Codes(unittest.TestCase):
         p = Path(self.tmp.name, "waiting.json")
         w = json.loads(p.read_text())
         self.assertEqual(w["sessions"]["dddd4444"]["kind"], "question")
-        w["sessions"]["dddd4444"]["since"] = (datetime.now().astimezone() - timedelta(minutes=10, seconds=5)).isoformat()
+        w["sessions"]["dddd4444"]["since"] = (datetime.now().astimezone() - timedelta(minutes=5, seconds=5)).isoformat()
         p.write_text(json.dumps(w))
         out = self.run_r("notify", "--dry-run").stdout
         self.assertIn("<blockquote>Which database?\n1. Postgres\n2. SQLite &lt;file&gt;</blockquote>", out)

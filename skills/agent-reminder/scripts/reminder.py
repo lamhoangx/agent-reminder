@@ -527,15 +527,15 @@ def cmd_where(a):
 # notify reminds on Telegram per REMIND_AFTER_MIN; SessionStart of a new session lists them.
 
 WAITING = os.path.join(HOME, "waiting.json")
-REMIND_AFTER_MIN = (10, 60, 240)   # reminders 1, 2, 3, in minutes since the session started waiting (first: 10, user 14/12/2026)
+REMIND_AFTER_MIN = (5, 60, 240)   # reminders 1, 2, 3, in minutes since the session started waiting (first: 5, user 15/12/2026)
 # A message already going out to a channel also takes the waits of that channel whose next reminder is at most
-# PULL_AHEAD_MIN away, never one younger than PULL_FLOOR_MIN: a first reminder comes at most 3 minutes early
-# (less than one 5-minute notify tick), later ones up to 15. 13/12/2026 four conversations waiting made 8 messages
-# in 75 minutes, one conversation each; hook.log replayed with these values: 5 messages, the same 11 reminders.
-# A floor of 10 merged more but reminded 2 waits the user answered a minute later. (Measured with the first
-# reminder at 15 and a floor of 12; both moved 5 minutes earlier when the first reminder became 10.)
+# PULL_AHEAD_MIN away, never one younger than PULL_FLOOR_MIN: the floor equals the first reminder, so a first
+# reminder never comes early; later ones up to 15. 13/12/2026 four conversations waiting made 8 messages in
+# 75 minutes, one conversation each; hook.log replayed with pulling: 5 messages, the same 11 reminders. A floor
+# of 10 (first reminder 15) merged more but reminded 2 waits the user answered a minute later; the floor stays at
+# the first reminder (it was 12 for 15, 7 for 10) instead of 2, which would remind questions 2 minutes old.
 PULL_AHEAD_MIN = 15
-PULL_FLOOR_MIN = 7
+PULL_FLOOR_MIN = 5
 WAITING_DROP_H = 48
 ASK_WORDS = re.compile(  # phrases asking the user to decide, without a "?" (Vietnamese and English)
     r"(có muốn|muốn tôi|bạn (hãy |cứ )?(chọn|duyệt|xác nhận|đồng ý|quyết)|cần bạn (chọn|duyệt|xác nhận|quyết|trả lời)|"
