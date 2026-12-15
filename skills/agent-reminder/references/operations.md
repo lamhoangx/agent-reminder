@@ -64,6 +64,14 @@ A task `running` for more than 6 hours counts as stuck and is offered again. A t
   that conversation stops waiting while the task is still open, the task follows the normal rules again. `done` / `cancel` with
   a task code closes the task and removes the waits attached to it; `waiting --clear` with a task code only removes the waits.
   Decision of 13/12/2026 (AR36 duplicated AR35, AR34 duplicated AR9).
+- The same rule for a code that is no longer an open task (`old_code_of()`: issued, i.e. below `next_id`, but a finished or dropped
+  task or an answered conversation's code): the wait is stored with `about_code`, shown under that code tagged "(old code)",
+  takes no new number (`assign_wait_codes` skips it) and is folded to one line per code. `done` / `cancel` / `waiting --clear`
+  with the code remove it (`waiting_by_code`, `drop_task_waits` also look at `about_code`). A number never issued (≥ `next_id`)
+  stays an ordinary new question. Decision of 15/12/2026: "AR84 là task nào" was answered with a question about AR84, which
+  took AR88 for the same matter.
+- `ask_text()` removes quoted text (`QUOTED`: `"…"`, `“…”`, `«…»`) before looking for `?` and `ASK_WORDS`: a reply that only
+  quotes an older conversation's question is not a wait (15/12/2026, same incident). Relay detection still sees the quotes.
 - A line mentioning a task code is not treated as a relay line (`is_relay_line` only looks at conversation codes): if a relay
   line slips through, it is only attached to the task and folded into one line, it does not create a new code.
 - The conversation name is read again from the transcript at every reminder: custom title > ai-title > last typed prompt >

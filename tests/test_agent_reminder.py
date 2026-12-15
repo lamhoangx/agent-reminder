@@ -498,6 +498,62 @@ class Codes(unittest.TestCase):
         for sid, (text, about) in cases.items():
             self.assertEqual(w[sid].get("about_task"), about, text)
 
+    def test_quoted_question_is_not_a_wait(self):
+        """15/12: a reply that only quoted an older conversation's 'commit và push … không?' became a wait and took AR88."""
+        self.ask("aaaa1111", 'Trong log hook, phiên 037a46f1 lúc 11:55 có hỏi đúng câu "Commit và push bản sửa này lên main luôn không?".')
+        self.ask("bbbb2222", "The log has the line “Should I push to main?” from an older session.")
+        self.ask("cccc3333", "Phiên cũ hỏi «Có muốn tôi push không?» lúc 11:55.")
+        self.assertIn("no conversation is waiting", self.run_r("waiting").stdout)
+        self.ask("dddd4444", 'Phiên cũ hỏi "Push không?". Bạn push luôn hay để mai?')   # an own question next to a quote
+        self.assertIn("dddd4444", self.run_r("waiting", "--json").stdout)
+
+    def test_wait_about_an_old_code_reuses_it(self):
+        """15/12: 'AR84 là task nào' → the answer asked where the user saw AR84 and took a new code (AR88) for an
+        old matter. A code that was issued but is no longer an open task (finished task, answered conversation)
+        is reminded as itself, never with a new number."""
+        self.run_r("add", "--title", "việc", "--due", "+1h", "--run", "x")             # AR1
+        self.ask("aaaa1111", "Chọn A hay B?")
+        self.run_r("waiting")                                                         # shown: AR2
+        self.run_r("track", stdin=json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "aaaa1111",
+                                              "prompt": "A"}))                       # answered: AR2 ended
+        self.run_r("done", "AR1", "--result", "OK")                                   # AR1 finished
+        self.ask("bbbb2222", "Bạn thấy AR2 ở đâu, tin Telegram hay dòng đầu phiên?")   # ended conversation code
+        self.ask("cccc3333", "AR1 chạy lại hay bỏ?")                                  # finished task code
+        self.ask("dddd4444", "AR99 là gì, bạn dán dòng đó được không?")               # never issued: a new question
+        w = json.loads(Path(self.tmp.name, "waiting.json").read_text())["sessions"]
+        self.assertEqual((w["bbbb2222"].get("about_code"), w["bbbb2222"].get("code_id")), (2, None))
+        self.assertEqual((w["cccc3333"].get("about_code"), w["cccc3333"].get("about_task")), (1, None))
+        self.assertIsNone(w["dddd4444"].get("about_code"))
+        out = self.run_r("waiting").stdout
+        self.assertIn("AR2 (Conversation bbbb2222) (old code) · ", out)
+        self.assertIn("AR1 (Conversation cccc3333) (old code) · ", out)
+        self.assertIn("AR3 (Conversation dddd4444) · ", out)                          # only the new matter used a number
+        self.assertIn("AR4", self.run_r("add", "--title", "sau", "--due", "+1h", "--run", "x").stdout)
+
+    def test_old_code_wait_is_cleared_by_its_code_and_folded_to_one_line(self):
+        self.run_r("add", "--title", "việc", "--due", "+1h", "--run", "x")             # AR1
+        self.run_r("done", "AR1", "--result", "OK")
+        Routes.wait_old(self, "aaaa1111", "AR1 chạy lại hay bỏ?")
+        Routes.wait_old(self, "bbbb2222", "Có làm lại AR1 không?")                    # second conversation, same old code
+        tg_out = self.run_r("notify", "--dry-run").stdout
+        self.assertEqual(tg_out.count("<b>AR1 ("), 1, tg_out)                         # one line for the code
+        self.assertIn("Stop reminding: tap /done_AR1", tg_out)                        # not 'Task AR1 finished'
+        self.assertIn("Stopped reminding 2 conversation(s)", self.run_r("waiting", "--clear", "AR1").stdout)
+        Routes.wait_old(self, "cccc3333", "AR1 chạy lại hay bỏ?")
+        out = self.run_r("done", "AR1", "--result", "đã trả lời").stdout              # the /done_AR1 tap
+        self.assertIn("is already done → stopped reminding the conversations asking about it", out)
+        self.assertIn("no conversation is waiting", self.run_r("waiting").stdout)
+
+    def test_done_on_an_answered_conversation_code_stops_its_old_code_wait(self):
+        self.ask("aaaa1111", "Chọn A hay B?")
+        self.run_r("waiting")                                                         # shown: AR1
+        self.run_r("track", stdin=json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "aaaa1111",
+                                              "prompt": "A"}))                       # answered: AR1 ended, not a task
+        self.ask("bbbb2222", "Bạn thấy AR1 ở đâu, Telegram hay dòng đầu phiên?")
+        self.assertIn("AR1 (Conversation bbbb2222) → stopped reminding this conversation",
+                      self.run_r("done", "AR1", "--result", "xong").stdout)
+        self.assertIn("no conversation is waiting", self.run_r("waiting").stdout)
+
     def test_stop_reminding_a_task_code_keeps_the_task_done_closes_both(self):
         self.run_r("add", "--title", "việc", "--due", "+1h", "--run", "x")             # AR1
         self.ask("aaaa1111", "AR1: hoãn hay bỏ?")

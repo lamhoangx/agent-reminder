@@ -84,6 +84,8 @@ Every follow-up task, and every waiting conversation once it is shown to the use
   - "AR35 done" → `done AR35`: closes the task and stops reminding the conversation asking about it.
   - "Stop reminding AR35" → `waiting --clear AR35`: only the conversation stops being reminded, the task stays open.
   - The user answers in that conversation: it stops waiting, the task does not change.
+- **A conversation asking about an old code** (same rule: the code is in the asking sentence or at its start) where the code was issued but is no longer an open task (a finished or dropped task, or a conversation code that was already answered) gets no new code either: it is shown under the old code, tagged "(old code)", one line per code (decision 15/12/2026: AR88 was created for a question about AR84). `done` / `cancel` / `waiting --clear` with that code stop reminding it.
+- Text between quotes (`"…"`, `“…”`, `«…»`) is never a question of this conversation: a reply that only quotes an older question does not become a wait.
 - Commands accept `AR7`, `ar7`, `#7`, `7`.
 ## 5. Viewing and editing (`/agent-reminder`)
 | Want | Command |

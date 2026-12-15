@@ -253,7 +253,7 @@ def take_id(data):
 
 
 def waiting_by_code(w, tid):
-    return next((s for s, e in w["sessions"].items() if e.get("code_id") == tid), None)
+    return next((s for s, e in w["sessions"].items() if tid in (e.get("code_id"), e.get("about_code"))), None)
 
 
 def archived():
@@ -411,7 +411,7 @@ def drop_task_waits(tid, ev, text):
     """Stop reminding the conversations asking about task tid (about_task). Call while holding LOCK.
     Returns their names."""
     w = load_json(WAITING, {"sessions": {}})
-    gone = [s for s, e in w["sessions"].items() if e.get("about_task") == tid]
+    gone = [s for s, e in w["sessions"].items() if tid in (e.get("about_task"), e.get("about_code"))]
     names = ["\"%s\"" % conv_name(w["sessions"][s]) for s in gone]
     for s in gone:
         del w["sessions"][s]
@@ -547,6 +547,12 @@ ASK_WORDS = re.compile(  # phrases asking the user to decide, without a "?" (Vie
     r"want me to|should i\b|shall i\b|do you want|which (one|option)|please confirm|let me know (if|which))", re.I)
 
 
+# A sentence quoted from somewhere else ("…luôn không?") is not this message's question: 15/12/2026 a reply that
+# only quoted an older conversation's "commit và push … không?" became a wait of its own and took a new code (AR88)
+# for a matter that already had one (AR84).
+QUOTED = re.compile(r'"[^"\n]*"|“[^”\n]*”|«[^»\n]*»')
+
+
 def drop_old_waiting(w):
     cutoff = now() - dt.timedelta(hours=WAITING_DROP_H)
     w["sessions"] = {s: e for s, e in w["sessions"].items() if parse_ts(e["since"]) >= cutoff}
@@ -592,7 +598,8 @@ def ask_text(msg, other_codes=()):
         bare = re.sub(r"`[^`]*`|https?://\S+", "", ln)
         if is_relay_line(bare, other_codes):
             continue
-        if "?" in bare or ASK_WORDS.search(bare):
+        own = QUOTED.sub("", bare)   # only the words this message wrote itself can ask
+        if "?" in own or ASK_WORDS.search(own):
             ln = re.sub(r"[*_]{2}|^[-*>#\s]+", "", ln).strip()
             return ln if len(ln) <= 160 else ln[:157] + "…"
     return None
@@ -733,12 +740,22 @@ def task_of(text):
     return next((n for n in nums if status.get(n) in OPEN), None)
 
 
+def old_code_of(text):
+    """An AR code the question names (same rule as task_of: the asking sentence or a leading subject) that was
+    issued once but is not an open task: a finished / dropped task, or the code of a conversation that was
+    already answered. The wait is shown and reminded under that code instead of taking a new one (decision
+    15/12/2026, same reasoning as task_of: a question about an old matter must not start a second code for it)."""
+    nums = [int(n) for n in RELAY_CODE.findall(asking_part(text or ""))]
+    next_id = load_json(STORE, {"tasks": []}).get("next_id", 1)
+    return next((n for n in nums if n < next_id), None)
+
+
 def fold_task_waits(waits, shown=()):
-    """One line per task: a wait about a task (about_task) is left out when that task is in `shown` or an
-    earlier wait already stands for it. Returns (kept, left out)."""
+    """One line per task (or old code): a wait about a task (about_task) or an old code (about_code) is left
+    out when that task is in `shown` or an earlier wait already stands for it. Returns (kept, left out)."""
     seen, kept, out = set(shown), [], []
     for e in waits:
-        t = e.get("about_task")
+        t = e.get("about_task") or e.get("about_code")
         (out if t and t in seen else kept).append(e)
         if t:
             seen.add(t)
@@ -748,8 +765,8 @@ def fold_task_waits(waits, shown=()):
 def assign_wait_codes(items):
     """Give waiting conversations an AR code when they are shown to the user (session start hook,
     notify, list), from the same sequence as tasks. Not when waiting starts: most questions are
-    answered at once and early codes would leave gaps. A wait about a task keeps the task's code
-    (about_task) and takes none. Also sets code_id on the given items."""
+    answered at once and early codes would leave gaps. A wait about a task or an old code keeps that code
+    (about_task / about_code) and takes none. Also sets code_id on the given items."""
     if not items:
         return
     with store(write=True) as data:   # holds LOCK: read / write waiting.json directly
@@ -759,7 +776,7 @@ def assign_wait_codes(items):
             cur = w["sessions"].get(e["session"])
             if cur is None or cur.get("since") != e.get("since"):
                 continue   # stopped waiting / started a new wait
-            if cur.get("about_task"):
+            if cur.get("about_task") or cur.get("about_code"):
                 continue
             if not cur.get("code_id"):
                 cur["code_id"] = take_id(data)
@@ -770,13 +787,13 @@ def assign_wait_codes(items):
 
 
 def wait_code(e):
-    n = e.get("about_task") or e.get("code_id")
+    n = e.get("about_task") or e.get("about_code") or e.get("code_id")
     return code(n) if n else None
 
 
 def wait_line(e, ref):
     kind = {"permission": "asked permission", "question": "asked"}.get(e.get("kind"), "waiting")
-    tag = " (task)" if e.get("about_task") else ""
+    tag = " (task)" if e.get("about_task") else " (old code)" if e.get("about_code") else ""
     return "%s%s · %s · %s %s ago: %s" % (wait_label(e) if wait_code(e) else "\"%s\"" % conv_name(e), tag,
                                        e.get("repo") or "?", kind, span(ref - parse_ts(e["since"])), e.get("text") or "")
 
@@ -869,13 +886,16 @@ def cmd_track(a):
         about = not remote and task_of(entry["text"])
         if about:
             entry["about_task"] = about
+        elif not remote and (old := old_code_of(entry["text"])):
+            entry["about_code"] = old   # an old matter asked about again: its code, not a new one
         if remote:
             # A new code below: a button on an older message must not answer it. pid: see remote_live.
             entry["remote"] = dict(remote, pid=os.getpid())
     with wait_store(write=True) as w:
         if entry:
             old = w["sessions"].get(sid) or {}
-            if old.get("code_id") and not entry.get("about_task") and not remote:   # still waiting, only the
+            about_old = entry.get("about_task") or entry.get("about_code")
+            if old.get("code_id") and not about_old and not remote:   # still waiting, only the
                 entry["code_id"] = old["code_id"]                    # question changed: keep the code the user saw
             w["sessions"][sid] = entry
             hook_log("track session=%s %s wait %s: %s" % (sid[:8], ev, entry["kind"], entry["text"][:80]))
@@ -893,7 +913,7 @@ def cmd_waiting(a):
         by_code = re.fullmatch(r"#?%s(\d+)" % CODE_PREFIX, a.clear.strip(), re.I)
         with wait_store(write=True) as w:
             gone = [s for s, e in w["sessions"].items()
-                    if (int(by_code.group(1)) in (e.get("code_id"), e.get("about_task")) if by_code
+                    if (int(by_code.group(1)) in (e.get("code_id"), e.get("about_task"), e.get("about_code")) if by_code
                         else a.clear == "all" or s.startswith(a.clear))]
             for s in gone:
                 del w["sessions"][s]
