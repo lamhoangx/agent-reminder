@@ -2,119 +2,198 @@
 
 [English](README.md) · **Tiếng Việt**
 
-Skill và hook cho Claude Code: nhắc việc của AI agent. Skill, output lệnh và thông báo viết bằng tiếng Anh; bạn vẫn nói
-tiếng Việt với Claude được ("mai nhắc tôi", "AR7 xong", hạn `mai 9h`), hook nhận ra câu hỏi tiếng Việt lẫn tiếng Anh.
-*Reminders for AI agents in Claude Code: follow-up tasks and conversations waiting for your answer.*
+Nhắc việc cho AI agent trong [Claude Code](https://claude.com/claude-code). Việc agent hứa kiểm lại sau không bị quên, conversation đang chờ bạn trả lời không bị bỏ sót.
 
-Hai thứ được nhắc:
+![agent-reminder hoạt động thế nào](docs/images/how-it-works.svg)
 
-1. **Việc chờ.** Agent xong một việc mà kết quả chỉ kiểm được sau (log ngày mai, CI, rollout có hiệu lực, bạn thử trên máy)
-   thì ghi lại, kèm đủ ngữ cảnh. Khi tới hạn, phiên Claude Code mới mở sẽ hiện việc đó và hỏi bạn **Chạy / Hoãn / Bỏ**.
-2. **Conversation đang chờ bạn.** Hook thấy một conversation dừng lại hỏi bạn (câu hỏi, hộp chọn, xin quyền) mà bạn chưa
-   trả lời thì ghi nhớ nó. Phiên mới mở sẽ nhắc một dòng; nếu bật tin đẩy, một tin Telegram gộp sẽ tới sau 10 phút, 1 giờ,
-   4 giờ; với hộp chọn, tin ghi cả các lựa chọn.
+## Làm được gì
 
-Mỗi việc và mỗi conversation có một mã `AR7`, luôn kèm tên conversation: `AR7 (Sửa lỗi đăng nhập)`. Báo xong ở đâu cũng được: nói "AR7 xong" trong bất kỳ conversation nào, hoặc
-`reminder.py done AR7`.
+- **Việc chờ.** Agent xong một việc mà kết quả chỉ kiểm được sau (log ngày mai, CI, rollout, bạn thử trên máy) thì ghi lại kèm đủ ngữ cảnh. Tới hạn, phiên mới mở sẽ hỏi bạn **Chạy / Hoãn / Bỏ**. Bạn chưa duyệt thì không có gì chạy.
+- **Conversation đang chờ bạn.** Conversation dừng lại hỏi bạn (câu hỏi, hộp chọn, xin quyền) mà bạn chưa trả lời. Phiên mới mở sẽ nhắc một dòng.
+- **Mỗi mục một mã**, luôn kèm tên conversation: `AR7 (Sửa lỗi đăng nhập)`. Nói "AR7 xong" trong phiên nào cũng đóng được.
+- **Điện thoại (tuỳ chọn).** Nhắc qua Telegram khi không mở phiên nào, và trả lời từ điện thoại (chế độ vắng mặt).
+
+Skill, output lệnh và tin nhắc viết bằng tiếng Anh. Bạn vẫn nói tiếng Việt với Claude được.
 
 ## Cài
 
-Cài cho Codex/GPT bằng `./install.sh setup --codex`, rồi mở phiên Codex mới. Kiểm tra bằng `./install.sh status --codex`, gỡ bằng `./install.sh uninstall --codex`. Skill dùng chung kho việc với Claude, nhưng chưa cài hook Codex, chưa theo dõi hội thoại Codex, không tự bật thông báo nền hay chuyển câu trả lời. Cấu hình thông báo Claude hiện tại không đổi; việc lưu trong kho không bảo đảm có thông báo đúng giờ.
-
-Cần Claude Code và `/usr/bin/python3` (3.9 trở lên, chỉ dùng thư viện chuẩn). Mới thử trên macOS; tin đẩy dùng launchd nên
-chỉ có trên macOS.
-
 ```bash
-git clone https://github.com/lamhoangx/agent-reminder.git && cd agent-reminder
+git clone https://github.com/lamhoangx/agent-reminder.git
+cd agent-reminder
 ./install.sh setup
 ```
 
-Lệnh này symlink skill và agent vào `$CLAUDE_CONFIG_DIR` (mặc định `~/.claude`), thêm 8 hook vào `settings.json` (bản cũ lưu
-`settings.json.bak-agent-reminder`), thêm một khối luật vào `CLAUDE.md`. Chạy lại bao nhiêu lần cũng được. Mở lại các phiên
-Claude Code đang chạy để nhận hook. Gỡ: `./install.sh uninstall` (giữ kho việc ở `~/.claude-agent-reminder/`). Xem: `./install.sh status`.
+Xong thì mở lại các phiên Claude Code đang chạy.
 
-## Cập nhật
+- **Cần:** Claude Code và `/usr/bin/python3` 3.9 trở lên (chỉ thư viện chuẩn). Mới thử trên macOS; tin đẩy dùng launchd nên chỉ có trên macOS.
+- **Xem / gỡ:** `./install.sh status`, `./install.sh uninstall` (giữ lại kho việc).
+- **Cập nhật:** `./install.sh update --check` xem commit mới, `./install.sh update` kéo về (chỉ fast-forward) rồi tự chạy lại setup.
+- **Codex:** `./install.sh setup --codex` (`status`, `uninstall` cũng thêm `--codex`). Dùng chung kho việc với Claude, nhưng không có hook, không theo dõi conversation, không gửi tin nhắc.
 
-```bash
-./install.sh update --check    # xem GitHub có commit mới không, không đổi gì
-./install.sh update            # kéo về (chỉ fast-forward), rồi tự chạy lại setup
-```
+<details>
+<summary><code>setup</code> thay đổi những gì</summary>
 
-Clone có thay đổi hay commit cục bộ thì `update` không đụng vào và báo cách xử lý. Cập nhật xong, mở lại các phiên Claude Code
-đang chạy.
+Trong `$CLAUDE_CONFIG_DIR` (mặc định `~/.claude`). Chạy lại bao nhiêu lần cũng được.
 
-## Không dùng Telegram (mặc định)
+- Symlink `skills/agent-reminder` và `agents/agent-reminder-manager.md` về repo này.
+- Thêm 8 hook vào `settings.json` (bản cũ lưu ở `settings.json.bak-agent-reminder`): `SessionStart`, `Stop`, `UserPromptSubmit`, `SessionEnd`, `PreToolUse` và `PostToolUse` cho `AskUserQuestion`, `Notification`, `PermissionRequest`.
+- Thêm một khối 4 luật có đánh dấu vào `CLAUDE.md`:
+  - ghi việc chờ khi kết quả chỉ kiểm được sau;
+  - dùng skill này thay cho cloud agent khi bạn nói "chiều kiểm tra lại";
+  - làm theo dòng `[agent-reminder]` lúc mở phiên;
+  - lượt nào chờ bạn quyết thì kết thúc bằng một câu hỏi rõ ràng.
+- Tạo kho việc `~/.claude-agent-reminder/` ở lần dùng đầu.
 
-Chỉ chạy `./install.sh setup` thì không gửi gì ra ngoài: không bot, không job chạy nền, không dữ liệu nào rời máy. Nhắc hiện
-ngay trong Claude Code:
-
-- **Việc chờ đến hạn.** Mở phiên mới (hoặc gõ `/clear`) sau giờ hạn thì Claude được báo và hỏi bạn **Chạy / Hoãn / Bỏ**.
-  Phiên mở lại (resume) thì không được báo.
-- **Conversation đang chờ bạn.** Câu trả lời đầu tiên của phiên mới mở bằng một dòng nêu các conversation khác đang chờ bạn:
-  mã AR và mỗi cái đang hỏi gì.
-- **Bất cứ lúc nào.** Hỏi Claude "còn gì đang chờ tôi" hay "còn việc chờ nào không", hoặc tự chạy `reminder.py list`,
-  `reminder.py waiting`.
-- **Đóng việc.** Nói "AR7 xong" trong phiên nào cũng được, hoặc chạy `reminder.py done AR7 --result "…"`.
-  `reminder.py waiting --clear AR12` thôi nhắc một conversation.
-
-Không có Telegram thì thiếu hai thứ: nhắc lúc không mở phiên nào, và trả lời từ điện thoại (chế độ vắng mặt). Thêm sau bằng
-`./install.sh setup --telegram`; `./install.sh setup --no-telegram` là quay về như trên.
-
-## Telegram: nhắc trên điện thoại, trả lời từ điện thoại (tuỳ chọn)
-
-Muốn nhận tin và trả lời từ điện thoại:
-
-1. Tạo bot với [@BotFather](https://t.me/BotFather), nhắn bot một tin bất kỳ (để bot được phép nhắn bạn). Lấy user id của
-   bạn (vd qua [@userinfobot](https://t.me/userinfobot)).
-2. Tạo `~/.claude-agent-reminder/telegram.env` (`chmod 600`) gồm `TELEGRAM_BOT_TOKEN=…` và `TELEGRAM_CHAT_ID=<user id của bạn>`.
-3. Chạy `./install.sh setup --telegram`.
-
-Lệnh này bật hai job launchd: một job 5 phút kiểm một lần và gửi tin nhắc qua `examples/telegram.py`; một job giữ
-`telegram.py serve` luôn chạy để nhận nút bấm và reply của bạn (chỉ từ `TELEGRAM_CHAT_ID`), cùng các lệnh `/away`, `/back`,
-`/done AR7`. Telegram chỉ giao tin của một bot cho một chương trình đọc, nên dùng bot không chương trình nào khác đọc.
-Tắt cả hai: `./install.sh setup --no-telegram`. Tin ghi dòng `/done_AR7` bấm được để báo xong.
-
-**Dùng kênh của bạn thay thế:** `./install.sh setup --notify-cmd /đường/dẫn/script`, script nhận
-`<script> --html "<tin HTML Telegram>"` và thoát 0 khi đã gửi. Muốn `/done_AR7` chạy, bot của bạn chạy
-`reminder.py done AR7 --result "…"` (đường dẫn `reminder.py` ở khoá `script` trong `~/.claude-agent-reminder/config.json`).
-Không có bot như vậy thì báo xong bằng "AR7 xong" trong conversation.
-
-Có thể thêm kênh riêng theo từng repo bằng `~/.claude-agent-reminder/routes.json`: xem `references/operations.md` mục 7.
-
-## Trả lời từ điện thoại (chế độ vắng mặt)
-
-Bật `reminder.py away on` (hoặc `/away` trong bot), tắt `away off` (hoặc `/back`; gõ vào conversation nào cũng tự tắt). Khi bật,
-mọi conversation Claude Code trên máy này:
-
-- hỏi quyền: gửi tin kèm nút **Allow** / **Deny**; reply tin bằng chữ thì là từ chối và chuyển lời bạn cho Claude. Khi Claude Code
-  có gợi ý "đừng hỏi lại", thêm nút **Always allow**: áp đúng luật hay thư mục Claude Code gợi ý (tin ghi rõ là gì, cho phiên này
-  hay lưu vào project); không bao giờ đổi chế độ quyền;
-- hỏi chọn (`AskUserQuestion`): mỗi câu một tin, mỗi lựa chọn một nút; reply bằng chữ hay số thứ tự (`1,3`) cũng được;
-- câu trả lời của Claude kết thúc bằng câu hỏi (cùng luật "đang chờ" ở trên): gửi đoạn cuối câu trả lời kèm nút **Yes** / **No**;
-  reply tin bằng chữ để trả lời khác, Claude nhận câu đó và làm tiếp. Claude Code chuyển câu đó như phản hồi của hook, không
-  phải tin bạn gõ, nên với bước không đảo ngược được (push, deploy) skill dặn Claude hỏi lại bằng hộp chọn;
-- conversation chờ câu trả lời. Quá 4 giờ, tắt chế độ, hoặc gửi tin không được thì terminal hỏi như thường. Không bao giờ tự cho phép.
-
-Cần notify command hiện được nút (`--buttons '<JSON inline_keyboard>'`) **và bot nhận lượt bấm**: bot kiểm người bấm là bạn rồi
-chạy `reminder.py answer AR12 --pick allow|always|deny|yes|no|<số>` hoặc `reminder.py answer AR12.2 --text "…"` (mã AR đầu tiên của tin
-được reply). Thoát 3: mã đó không còn nhận câu trả lời, coi reply là tin thường. Với `setup --telegram` thì có sẵn; không có
-chương trình nào nhận lượt bấm thì tin không được gửi và terminal hỏi ngay.
+</details>
 
 ## Dùng
 
-Không cần gõ lệnh: skill tự kích hoạt khi bạn nói "chiều kiểm tra lại", "mai nhắc tôi", "AR7 xong", "còn việc chờ nào"... Cách
-dùng đầy đủ ở [skills/agent-reminder/SKILL.md](skills/agent-reminder/SKILL.md); cài đặt, hook, kho, biến môi trường ở
-[skills/agent-reminder/references/operations.md](skills/agent-reminder/references/operations.md).
+Cứ nói chuyện với Claude như thường, không cần nhớ lệnh.
 
-## Cấu trúc
+| Bạn nói | Kết quả |
+|---|---|
+| "chiều kiểm tra lại" | ghi việc chờ, hạn chiều nay |
+| "mai 9h nhắc tôi" | ghi việc chờ, hạn 9:00 mai |
+| "AR7 xong" | đóng AR7, lời bạn thành kết quả |
+| "hoãn AR7 tới 17h", "bỏ AR7" | hoãn, bỏ |
+| "còn gì đang chờ tôi" | liệt kê việc chờ và conversation còn mở |
+
+Tới hạn, phiên mới mở (hoặc sau `/clear`) trông như sau:
+
+![Việc chờ tới hạn lúc mở phiên](docs/images/session.svg)
+
+- Một agent chỉ đọc kiểm trước xem việc đã sẵn sàng chưa (có dữ liệu chưa).
+- **Run now:** phiên đó nhận việc, làm, rồi đóng lại.
+- Phiên mở lại (resume) thì không được báo. Mở phiên mới.
+
+<details>
+<summary>CLI phía sau</summary>
+
+Skill gọi một script. Việc chờ phải mang đủ ngữ cảnh, vì phiên chạy nó không nhớ gì:
+
+```bash
+python3 ~/.claude/skills/agent-reminder/scripts/reminder.py add \
+  --title "Re-check crashes of release 3.2.0 after 24 h" \
+  --due "mai 9h" \
+  --context "Released 3.2.0 on 11/12 (repo /abs/app, commit abc1234). Fixed an NPE at ChatScreen.kt:120." \
+  --precheck "Crashlytics has a full 24 h of data for 3.2.0." \
+  --run "Count NPE crashes in ChatScreen on 3.2.0. Pass: 0 crashes. Fail: report the count and add a new task."
+```
+
+- `--context`: đã làm gì, ở đâu (repo, nhánh, commit, `file:dòng`, môi trường).
+- `--run`: duyệt xong thì làm gì, thế nào là đạt hay không đạt.
+- `--precheck` (tuỳ chọn): kiểm nhanh, chỉ đọc, xem đã sẵn sàng chưa.
+- `--due`: `+30m`, `+2h`, `+1d`, `15:30` (giờ đã qua thì là mai), `mai 9h`, `tomorrow 9h`, `morning`, `noon`, `afternoon`, `evening`, `2026-12-12 09:00`, `12/12 9:00` (ngày/tháng), `now`. CLI in ra giờ nó hiểu để bạn kiểm.
+
+| Lệnh | Việc |
+|---|---|
+| `add`, `edit` | ghi, sửa việc |
+| `list`, `due`, `show [AR7]` | việc đang mở, việc tới hạn, chi tiết |
+| `claim`, `release`, `done`, `snooze`, `cancel`, `note` | nhận chạy, trả lại, đóng, hoãn, bỏ, ghi kết quả kiểm trước |
+| `waiting` | conversation đang chờ bạn; `waiting --clear AR12` thôi nhắc một cái |
+| `notify [--dry-run]` | gửi (hoặc xem trước) tin nhắc |
+| `hook`, `track`, `where` | hook gọi; `where` in thư mục kho |
+
+Thêm: [SKILL.md](skills/agent-reminder/SKILL.md) (skill chạy thế nào trong phiên), [operations.md](skills/agent-reminder/references/operations.md) (hook, kho, giờ nhắc, xử lý sự cố).
+
+</details>
+
+<details>
+<summary>Khi nào một conversation tính là đang chờ?</summary>
+
+- **Đang chờ:** tin cuối kết thúc bằng câu hỏi (dấu `?` ngoài code và URL, hoặc "want me to…"), đang mở hộp `AskUserQuestion`, hoặc đang hỏi quyền.
+- **Hết chờ:** bạn gõ, trả lời hộp chọn, hoặc đóng phiên. Quá 48 giờ thì bỏ qua.
+- Hook bỏ qua lượt chạy tự động (`claude -p`) và không bao giờ chặn phiên. Lỗi ghi vào `~/.claude-agent-reminder/hook.log`.
+
+</details>
+
+## Telegram (tuỳ chọn)
+
+Không dùng Telegram (mặc định) thì **không có gì rời khỏi máy**: nhắc chỉ hiện trong Claude Code. Thêm Telegram thì có thêm:
+
+- **Nhắc khi không mở phiên nào:** conversation đang chờ được nhắc sau 10 phút, 1 giờ, 4 giờ; việc chờ tới hạn nhắc một lần. Tất cả gộp vào một tin.
+- **Chế độ vắng mặt:** trả lời hỏi quyền, hộp chọn và câu hỏi của Claude từ điện thoại.
+
+![Tin nhắc và hỏi quyền ở chế độ vắng mặt trên Telegram](docs/images/telegram.svg)
+
+**Cài (khoảng 5 phút):**
+
+1. Tạo bot với [@BotFather](https://t.me/BotFather), nhắn bot một tin bất kỳ. Lấy user id của bạn qua [@userinfobot](https://t.me/userinfobot).
+2. Tạo `~/.claude-agent-reminder/telegram.env` rồi `chmod 600`:
+   ```
+   TELEGRAM_BOT_TOKEN=123456:ABC...
+   TELEGRAM_CHAT_ID=123456789
+   ```
+3. Chạy `./install.sh setup --telegram`.
+
+- Lệnh này bật hai job launchd: một job 5 phút kiểm một lần và gửi tin nhắc, một job nhận nút bấm và reply của bạn (chỉ từ `TELEGRAM_CHAT_ID`).
+- Dùng bot không chương trình nào khác đọc (Telegram chỉ giao tin của một bot cho một chương trình).
+- Bấm `/done_AR7` trong tin để đóng mục đó.
+- Tắt: `./install.sh setup --no-telegram`.
+
+### Chế độ vắng mặt
+
+- **Bật:** `/away` trong bot, hoặc `reminder.py away on`.
+- **Tắt:** `/back`, `reminder.py away off`, hoặc gõ vào conversation bất kỳ.
+
+Khi bật, mọi conversation Claude Code trên máy này gửi câu hỏi lên điện thoại và chờ:
+
+| Câu hỏi | Trên điện thoại |
+|---|---|
+| Hỏi quyền | **Allow** / **Deny**, thêm **Always allow** khi Claude Code có gợi ý "đừng hỏi lại". Reply bằng chữ là từ chối và chuyển lời bạn cho Claude. |
+| Hộp `AskUserQuestion` | mỗi lựa chọn một nút, hoặc reply bằng chữ hay số thứ tự (`1,3`) |
+| Câu trả lời kết thúc bằng câu hỏi | **Yes** / **No**, hoặc reply bằng lời của bạn |
+
+- Quá 4 giờ không trả lời, tắt chế độ, hoặc gửi tin không được: terminal hỏi như thường.
+- **Không bao giờ tự cho phép**, không bao giờ đổi chế độ quyền.
+- Với bước không đảo ngược được (push, deploy), Claude hỏi lại bằng hộp chọn, vì reply bằng chữ tới Claude dưới dạng phản hồi của hook, không phải tin bạn gõ.
+
+<details>
+<summary>Dùng kênh của bạn thay cho Telegram</summary>
+
+- `./install.sh setup --notify-cmd /đường/dẫn/script`: script được gọi `<script> --html "<tin HTML kiểu Telegram>"` và thoát 0 khi đã gửi.
+- **Nút bấm (chế độ vắng mặt):** script nhận thêm `--buttons '<JSON inline_keyboard>'`, `callback_data` dạng `ar:<mã>:<lựa chọn>`. Script không hiện được nút thì phải thoát khác 0; khi đó terminal hỏi ngay.
+- **Bot của bạn**, sau khi kiểm người bấm hay reply đúng là bạn, chạy:
+  ```bash
+  reminder.py answer AR12 --pick allow            # allow | always | deny | yes | no | số thứ tự
+  reminder.py answer AR12.2 --text "lời của bạn"  # reply: mã AR đầu tiên trong tin là đích
+  reminder.py done AR7 --result "…"               # cho /done_AR7
+  ```
+  Thoát 3: mã đó không còn nhận câu trả lời, coi reply là tin thường. Đường dẫn `reminder.py` ở khoá `script` trong `~/.claude-agent-reminder/config.json`.
+- **Theo từng repo:** `~/.claude-agent-reminder/routes.json` gửi nhắc của một repo sang kênh riêng ([operations.md](skills/agent-reminder/references/operations.md) mục 7).
+
+</details>
+
+## Riêng tư
+
+- Mọi thứ nằm trong `~/.claude-agent-reminder/` trên máy bạn.
+- Chỉ tin nhắc rời máy, và chỉ khi bạn cài kênh gửi. Tin gồm tên conversation, tên repo, nội dung câu hỏi; ở chế độ vắng mặt có thêm lệnh hay đường dẫn file của mỗi lần hỏi quyền.
+- Skill dặn agent không bao giờ ghi bí mật vào việc chờ.
+
+<details>
+<summary>File, biến môi trường, cấu trúc repo, test</summary>
+
+**File** trong `~/.claude-agent-reminder/`: `tasks.json`, `waiting.json` (session id, thư mục làm việc, repo, tên conversation, câu hỏi cuối), `archive.jsonl`, `hook.log`, `notify.log`, `config.json`, `routes.json`, `away.json` (khi đang vắng mặt), `telegram.env`, `telegram-serve.log`.
+
+| Biến | Tác dụng |
+|---|---|
+| `CLAUDE_CONFIG_DIR` | thư mục cấu hình Claude Code mà `setup` dùng (mặc định `~/.claude`) |
+| `AGENT_REMINDER_HOME` | chỗ đặt kho việc (mặc định `~/.claude-agent-reminder`) |
+| `AGENT_REMINDER_OFF=1` | tắt hook cho một phiên |
+| `AGENT_REMINDER_FORCE=1` | chạy hook cả trong `claude -p` (để test) |
+| `AGENT_REMINDER_NOTIFY_CMD` | dùng lệnh gửi này thay cho lệnh trong `config.json` (để test) |
 
 ```
-install.sh                         cài / gỡ / xem trạng thái
-skills/agent-reminder/             SKILL.md, references/operations.md, scripts/reminder.py (hook, CLI, notify), scripts/install.py
-agents/agent-reminder-manager.md   agent chỉ đọc, rà việc đến hạn trước khi bạn duyệt
-examples/telegram.py               Telegram: gửi tin nhắc (lệnh notify) và nhận câu trả lời (serve)
-tests/test_agent_reminder.py       python3 -m unittest tests.test_agent_reminder
+install.sh                         cài, gỡ, xem trạng thái, log, cập nhật
+skills/agent-reminder/             SKILL.md, references/operations.md, scripts/reminder.py, scripts/install.py
+agents/agent-reminder-manager.md   agent chỉ đọc, kiểm trước việc tới hạn
+examples/telegram.py               Telegram: gửi tin nhắc, nhận câu trả lời (serve)
+tests/test_agent_reminder.py       unit test
 ```
+
+Test: `python3 -m unittest tests.test_agent_reminder`. Test dùng thư mục tạm và thay mọi lệnh launchd. Đừng chạy `setup` với một `CLAUDE_CONFIG_DIR` tạm: nhãn launchd là chung cho cả máy.
+
+</details>
 
 ## Giấy phép
 

@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="408" viewBox="0 0 900 408" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>How agent-reminder works: follow-up tasks and conversations waiting for you</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0,1 L9,5 L0,9 z" fill="#8c959f"/>
+    </marker>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="899" height="407" rx="12" fill="#ffffff" stroke="#d0d7de"/>
+
+  <!-- ===== Lane 1: follow-up task ===== -->
+  <text x="24" y="36" font-size="16" font-weight="700" fill="#0969da">Follow-up task</text>
+  <text x="152" y="36" font-size="13" fill="#59636e">an agent promised to check something later</text>
+
+  <!-- step 1 -->
+  <rect x="24" y="52" width="186" height="120" rx="10" fill="#ddf4ff" stroke="#54aeff"/>
+  <circle cx="44" cy="74" r="11" fill="#0969da"/>
+  <text x="44" y="78.5" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">1</text>
+  <text x="62" y="79" font-size="14" font-weight="700" fill="#1f2328">Session A</text>
+  <text x="38" y="108" font-size="13" fill="#424a53">Ships release 3.2.0,</text>
+  <text x="38" y="128" font-size="13" fill="#424a53">records <tspan font-weight="700" fill="#1f2328">AR7</tspan>: re-check</text>
+  <text x="38" y="148" font-size="13" fill="#424a53">crashes tomorrow 9:00</text>
+
+  <line x1="214" y1="112" x2="240" y2="112" stroke="#8c959f" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- step 2 (optional) -->
+  <rect x="246" y="52" width="186" height="120" rx="10" fill="#f6f8fa" stroke="#54aeff" stroke-dasharray="6 4"/>
+  <circle cx="266" cy="74" r="11" fill="#0969da"/>
+  <text x="266" y="78.5" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">2</text>
+  <text x="284" y="79" font-size="14" font-weight="700" fill="#1f2328">Tomorrow 9:00</text>
+  <text x="260" y="108" font-size="13" fill="#424a53">Push to your phone,</text>
+  <text x="260" y="128" font-size="13" fill="#424a53">even with no session</text>
+  <text x="260" y="148" font-size="13" fill="#424a53">open (Telegram)</text>
+
+  <line x1="436" y1="112" x2="462" y2="112" stroke="#8c959f" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- step 3 -->
+  <rect x="468" y="52" width="186" height="120" rx="10" fill="#ddf4ff" stroke="#54aeff"/>
+  <circle cx="488" cy="74" r="11" fill="#0969da"/>
+  <text x="488" y="78.5" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">3</text>
+  <text x="506" y="79" font-size="14" font-weight="700" fill="#1f2328">Session B</text>
+  <text x="482" y="108" font-size="13" fill="#424a53">You open any session.</text>
+  <text x="482" y="128" font-size="13" fill="#424a53">A read-only agent</text>
+  <text x="482" y="148" font-size="13" fill="#424a53">checks AR7 is ready</text>
+
+  <line x1="658" y1="112" x2="684" y2="112" stroke="#8c959f" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- step 4 -->
+  <rect x="690" y="52" width="186" height="120" rx="10" fill="#ddf4ff" stroke="#54aeff"/>
+  <circle cx="710" cy="74" r="11" fill="#0969da"/>
+  <text x="710" y="78.5" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">4</text>
+  <text x="728" y="79" font-size="14" font-weight="700" fill="#1f2328">You decide</text>
+  <rect x="704" y="94" width="158" height="22" rx="11" fill="#0969da"/>
+  <text x="783" y="109.5" font-size="12.5" font-weight="600" fill="#ffffff" text-anchor="middle">Run now</text>
+  <rect x="704.5" y="120.5" width="76" height="21" rx="10.5" fill="#ffffff" stroke="#54aeff"/>
+  <text x="742.5" y="135.5" font-size="12.5" fill="#0969da" text-anchor="middle">Snooze</text>
+  <rect x="785.5" y="120.5" width="76" height="21" rx="10.5" fill="#ffffff" stroke="#54aeff"/>
+  <text x="823.5" y="135.5" font-size="12.5" fill="#0969da" text-anchor="middle">Drop</text>
+  <text x="783" y="161" font-size="12" fill="#59636e" text-anchor="middle">nothing runs without you</text>
+
+  <!-- ===== Lane 2: waiting conversation ===== -->
+  <text x="24" y="218" font-size="16" font-weight="700" fill="#bc4c00">Conversation waiting for you</text>
+  <text x="262" y="218" font-size="13" fill="#59636e">it stopped to ask you something</text>
+
+  <!-- step 1 -->
+  <rect x="24" y="234" width="186" height="120" rx="10" fill="#fff1e5" stroke="#fb8f44"/>
+  <circle cx="44" cy="256" r="11" fill="#bc4c00"/>
+  <text x="44" y="260.5" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">1</text>
+  <text x="62" y="261" font-size="14" font-weight="700" fill="#1f2328">Claude asks</text>
+  <text x="38" y="290" font-size="13" font-style="italic" fill="#1f2328">“Push the fix to main?”</text>
+  <text x="38" y="310" font-size="13" fill="#424a53">You don’t answer.</text>
+  <text x="38" y="330" font-size="13" fill="#424a53">Hooks note it as <tspan font-weight="700" fill="#1f2328">AR12</tspan></text>
+
+  <line x1="214" y1="294" x2="240" y2="294" stroke="#8c959f" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- step 2 (optional) -->
+  <rect x="246" y="234" width="186" height="120" rx="10" fill="#f6f8fa" stroke="#fb8f44" stroke-dasharray="6 4"/>
+  <circle cx="266" cy="256" r="11" fill="#bc4c00"/>
+  <text x="266" y="260.5" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">2</text>
+  <text x="284" y="261" font-size="14" font-weight="700" fill="#1f2328">10 min · 1 h · 4 h</text>
+  <text x="260" y="290" font-size="13" fill="#424a53">Push to your phone</text>
+  <text x="260" y="310" font-size="13" fill="#424a53">(Telegram), at most</text>
+  <text x="260" y="330" font-size="13" fill="#424a53">three reminders</text>
+
+  <line x1="436" y1="294" x2="462" y2="294" stroke="#8c959f" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- step 3 -->
+  <rect x="468" y="234" width="186" height="120" rx="10" fill="#fff1e5" stroke="#fb8f44"/>
+  <circle cx="488" cy="256" r="11" fill="#bc4c00"/>
+  <text x="488" y="260.5" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">3</text>
+  <text x="506" y="261" font-size="14" font-weight="700" fill="#1f2328">Next session</text>
+  <text x="482" y="290" font-size="13" fill="#424a53">Starts with one line:</text>
+  <text x="482" y="310" font-size="13" font-weight="700" fill="#1f2328">AR12 (Fix login crash)</text>
+  <text x="482" y="330" font-size="13" fill="#424a53">is waiting for you</text>
+
+  <line x1="658" y1="294" x2="684" y2="294" stroke="#8c959f" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- step 4 -->
+  <rect x="690" y="234" width="186" height="120" rx="10" fill="#fff1e5" stroke="#fb8f44"/>
+  <circle cx="710" cy="256" r="11" fill="#bc4c00"/>
+  <text x="710" y="260.5" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">4</text>
+  <text x="728" y="261" font-size="14" font-weight="700" fill="#1f2328">You answer</text>
+  <text x="704" y="290" font-size="13" fill="#424a53">In that conversation,</text>
+  <text x="704" y="310" font-size="13" fill="#424a53">or from your phone</text>
+  <text x="704" y="330" font-size="13" fill="#424a53">(away mode)</text>
+
+  <!-- ===== Footer ===== -->
+  <line x1="24" y1="374" x2="876" y2="374" stroke="#d8dee4"/>
+  <rect x="24" y="386" width="22" height="13" rx="3" fill="#f6f8fa" stroke="#8c959f" stroke-dasharray="4 3"/>
+  <text x="54" y="397" font-size="12.5" fill="#59636e">optional (Telegram)</text>
+  <text x="186" y="397" font-size="12.5" fill="#8c959f">·</text>
+  <text x="200" y="397" font-size="12.5" fill="#59636e">Every code carries its conversation name: <tspan font-weight="700" fill="#1f2328">AR7 (Release 3.2.0)</tspan></text>
+  <text x="600" y="397" font-size="12.5" fill="#8c959f">·</text>
+  <text x="614" y="397" font-size="12.5" fill="#59636e">Close it anywhere: <tspan font-weight="700" fill="#1f2328">“AR7 done”</tspan></text>
+</svg>
