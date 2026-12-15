@@ -12,7 +12,7 @@ many sessions read and write it at once. Standard library only; runs on /usr/bin
 User-facing output is in English; what the user and the agent write (due times, questions) is read in
 English and Vietnamese.
 
-Commands: add | list | due | show | claim | done | snooze | cancel | release |
+Commands: add | list | due | show | open | claim | done | snooze | cancel | release |
           note | edit | hook | where | notify | waiting | track | away | answer
 Install into Claude Code: install.sh setup at the repo root (install.py next to this file).
 """
@@ -25,10 +25,12 @@ import html
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
 import unicodedata
+import urllib.parse
 
 HOME = os.path.expanduser(os.environ.get("AGENT_REMINDER_HOME", "~/.claude-agent-reminder"))
 STORE = os.path.join(HOME, "tasks.json")
@@ -405,6 +407,116 @@ def cmd_claim(a):
         t["claimed"] = {"session": sid, "at": now().isoformat()}
         log_event(t, "claimed")
     print("Claimed %s: %s" % (task_label(t, titled=True), t["title"]))
+
+
+# ---------- run in a new tab ----------
+# User 15/12/2026: "Run" ran the task inside the conversation the user was chatting in. Now that conversation runs
+# `open`, which starts a new Claude Code tab whose first message is run_prompt(); the new tab claims and runs it.
+
+RUN_PROMPT = re.compile(r"\s*/agent-reminder\s+run\s+#?(?:%s)?(\d+)\b" % CODE_PREFIX, re.I)
+# macOS app of the VS Code window (__CFBundleIdentifier) → the link scheme its extensions answer on.
+EDITOR_SCHEMES = {"com.microsoft.VSCode": "vscode", "com.microsoft.VSCodeInsiders": "vscode-insiders"}
+VIA = ("auto", "vscode", "tmux", "iterm", "terminal", "wezterm")
+
+
+def command_safe(text, limit=80):
+    """The characters a VS Code link keeps in a slash command: letters, digits, spaces, . , : / _ and a - or ? right
+    after a letter or digit (Claude Code extension 2.1.347). One more character and the extension turns the leading /
+    into a full-width one, so the skill would not load: every other character becomes a space."""
+    out = []
+    for ch in text:
+        keep = unicodedata.category(ch)[0] in "LMN" or ch in " .,:/_" or \
+            (ch in "-?" and out and unicodedata.category(out[-1])[0] in "LMN")
+        out.append(ch if keep else " ")
+    return re.sub(r"\s+", " ", "".join(out)).strip()[:limit].rstrip()
+
+
+def run_prompt(t):
+    title = command_safe(t["title"])
+    return "/agent-reminder run %s%s" % (code(t["id"]), ": " + title if title else "")
+
+
+def applescript(s):
+    return '"%s"' % s.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def tab_launcher(via, cwd, prompt, name):
+    """(what opens, argv) for a new tab whose first message is prompt, or (None, why not)."""
+    env = os.environ
+    if via == "auto":
+        term = env.get("TERM_PROGRAM", "")
+        if env.get("CLAUDE_CODE_ENTRYPOINT") == "claude-vscode":
+            via = "vscode"
+        elif env.get("TMUX"):
+            via = "tmux"
+        else:
+            via = {"iTerm.app": "iterm", "Apple_Terminal": "terminal", "WezTerm": "wezterm"}.get(term)
+        if not via:
+            return None, "no known editor or terminal here (entrypoint %s, TERM_PROGRAM %s)" % (
+                env.get("CLAUDE_CODE_ENTRYPOINT") or "-", term or "-")
+    shell = "cd %s && claude %s" % (shlex.quote(cwd), shlex.quote(prompt))
+    if via == "vscode":
+        # The extension's /open link opens a new tab with the prompt in its box; it never sends it on its own.
+        bundle = env.get("__CFBundleIdentifier")
+        scheme = EDITOR_SCHEMES.get(bundle) if bundle else "vscode"
+        if not scheme:
+            return None, "the editor %s has no known link for Claude Code" % bundle
+        url = "%s://anthropic.claude-code/open?prompt=%s" % (scheme, urllib.parse.quote(prompt, safe=""))
+        return "a new Claude Code tab", ["open" if sys.platform == "darwin" else "xdg-open", url]
+    if via == "tmux":
+        return "a new tmux window", ["tmux", "new-window", "-c", cwd, "-n", name, shlex.join(["claude", prompt])]
+    if via == "iterm":
+        return "a new iTerm2 tab", ["osascript", "-e", 'tell application "iTerm2"', "-e", "activate",
+                                   "-e", "if (count of windows) = 0 then", "-e", "create window with default profile",
+                                   "-e", "else", "-e", "tell current window to create tab with default profile",
+                                   "-e", "end if", "-e", "tell current session of current window to write text "
+                                   + applescript(shell), "-e", "end tell"]
+    if via == "terminal":   # a tab would need System Events keystrokes (Accessibility): a window instead
+        return "a new Terminal window", ["osascript", "-e", 'tell application "Terminal"', "-e", "activate",
+                                        "-e", "do script " + applescript(shell), "-e", "end tell"]
+    if via == "wezterm":
+        return "a new WezTerm tab", ["wezterm", "cli", "spawn", "--cwd", cwd, "--", "claude", prompt]
+    return None, "unknown --via %s" % via
+
+
+def cmd_open(a):
+    sid = session_id()
+    with store(write=True) as data:
+        t = find(data, a.id)
+        c = t.get("claimed") or {}
+        if t["status"] == "running" and not is_stale(t) and (not sid or c.get("session") != sid):
+            die("%s is running in session %s since %s" % (task_label(t), c.get("session"), when(c["at"])))
+        if t["status"] not in OPEN:
+            die("%s is already %s" % (task_label(t), t["status"]))
+        if sid and not a.dry_run:   # before the new tab starts: its session-start block must not offer it again
+            t.setdefault("offers", {})[sid] = now().isoformat()
+    cwd = (t.get("origin") or {}).get("cwd") or ""
+    cwd = cwd if os.path.isdir(cwd) else os.getcwd()
+    prompt = run_prompt(t)
+    how, argv = tab_launcher(a.via, cwd, prompt, code(t["id"]))
+    if a.dry_run:
+        print("%s\n%s\n%s" % (how or "-", shlex.join(argv) if how else argv, prompt))
+        return
+    why = argv
+    if how:
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+            why = None if r.returncode == 0 else ((r.stderr or r.stdout).strip()[:200] or "exit %d" % r.returncode)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            why = str(e)
+    if why:
+        hook_log("open %s failed (%s): %s" % (code(t["id"]), a.via, why))
+        print("Could not open a new tab: %s.\nOpen a new Claude Code tab (or `claude` in a terminal) in %s and send:\n%s"
+              % (why, cwd, prompt))
+        sys.exit(3)
+    with store(write=True) as data:
+        t = find(data, a.id)
+        log_event(t, "opened", how)
+    hook_log("open %s → %s" % (code(t["id"]), how))
+    print("Opened %s for %s: %s" % (how, task_label(t, titled=True), t["title"]))
+    if argv[0] in ("open", "xdg-open"):
+        print("Its message box holds `%s`: press Enter there to start (a link never sends a message on its own)." % prompt)
+    print("That tab runs it: do not run it in this conversation.")
 
 
 def drop_task_waits(tid, ev, text):
@@ -806,13 +918,18 @@ def wait_line(e, ref):
 SCHEDULED_PROMPT = re.compile(r"\s*<scheduled-task\b")
 
 
-def scheduled_run(sid, ref):
+def withdraw_offers(sid, why):
     withdrawn = []
     with store(write=True) as data:
         for t in data["tasks"]:
             if (t.get("offers") or {}).pop(sid, None):
                 withdrawn.append(code(t["id"]))
-                log_event(t, "unoffered", "scheduled run", session=sid)
+                log_event(t, "unoffered", why, session=sid)
+    return withdrawn
+
+
+def scheduled_run(sid, ref):
+    withdrawn = withdraw_offers(sid, "scheduled run")
     waits = waiting_list(ref, exclude=sid)
     hook_log("track session=%s UserPromptSubmit scheduled-task withdrew=%s waiting=%d"
              % (sid[:8], ",".join(withdrawn) or "-", len(waits)))
@@ -822,6 +939,21 @@ def scheduled_run(sid, ref):
             "start-of-session [agent-reminder] block. Do not call agent-reminder-manager, do not ask to approve "
             "follow-up tasks, do not mention other conversations in the report; follow-up tasks will be offered "
             "in a session with a person."}}, ensure_ascii=False))
+
+
+def run_tab(sid, tid):
+    """The first message of a tab `open` started (RUN_PROMPT). Its session-start block may have offered other due
+    tasks: take those offers back so they are asked about in another session, not in the middle of this run."""
+    withdrawn = withdraw_offers(sid, "run tab of %s" % code(tid))
+    with store() as data:   # no find(): it exits, and a hook must never exit 2 (that blocks the prompt)
+        t = next((x for x in data["tasks"] if x["id"] == tid), None)
+    hook_log("track session=%s UserPromptSubmit run-tab %s withdrew=%s" % (sid[:8], code(tid), ",".join(withdrawn) or "-"))
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext":
+        "[agent-reminder] This conversation was opened to run follow-up task %s, which the user approved in another "
+        "conversation: run it now (skill agent-reminder, section 3, \"Running it\"). Ignore the start-of-session "
+        "[agent-reminder] block: other due tasks will be offered in another session, and the conversations waiting "
+        "for the user are not this conversation's business." % (task_label(t) if t else code(tid))}},
+        ensure_ascii=False))
 
 
 def cmd_track(a):
@@ -836,12 +968,15 @@ def cmd_track(a):
         return
     ev, sid = d.get("hook_event_name"), d.get("session_id") or session_id()
     entry = remote = None
-    if ev == "UserPromptSubmit" and sid and SCHEDULED_PROMPT.match(d.get("prompt") or ""):
+    prompt = (d.get("prompt") or "") if ev == "UserPromptSubmit" else ""
+    if ev == "UserPromptSubmit" and sid and SCHEDULED_PROMPT.match(prompt):
         scheduled_run(sid, now())
     elif ev == "UserPromptSubmit" and is_away():   # someone typed at a terminal: they are back
         with contextlib.suppress(FileNotFoundError):
             os.remove(AWAY)
         hook_log("away off: the user typed in session %s" % sid[:8])
+    if ev == "UserPromptSubmit" and sid and (m := RUN_PROMPT.match(prompt)):
+        run_tab(sid, int(m.group(1)))
     if ev == "Stop":
         # Only conversation codes: a question naming a task code is this session's own wait about that task
         # (task_of), folded into one line per task where it is shown, so it cannot start a chain of new codes.
@@ -1470,7 +1605,8 @@ def hook_text(fresh, recent, upcoming, waits, ref):
             "2. Keep doing what the user just asked as usual; do not make the user wait for this review.",
             "Write each code to the user as listed above, `AR7 (conversation name)`, never a bare AR7.",
             "3. When the digest is back: ask for approval with AskUserQuestion, one question per task (at most 4): "
-            "Run now / Snooze until <time> / Drop. Do not run any task before it is approved.",
+            "Run in a new tab / Snooze until <time> / Drop. Do not run any task before it is approved.",
+            "Run = `/usr/bin/python3 %s open AR7` right away: a new tab runs the task, never this conversation." % SCRIPT,
             "When the user reports a code as done (\"AR7 done\", even a task not listed above): "
             "`/usr/bin/python3 %s done AR7 --result \"<user's words>\"`." % SCRIPT,
         ]
@@ -1555,6 +1691,13 @@ def main(argv=None):
     s.add_argument("ids", nargs="*")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_show)
+
+    s = sub.add_parser("open", help="open a new tab that runs the task (after the user approves)")
+    s.add_argument("id")
+    s.add_argument("--via", choices=VIA, default="auto",
+                   help="auto: the Claude Code VS Code extension, else tmux, iTerm2, Terminal or WezTerm")
+    s.add_argument("--dry-run", action="store_true", help="print what would open, open nothing")
+    s.set_defaults(fn=cmd_open)
 
     s = sub.add_parser("claim", help="take a task to run (after the user approves)")
     s.add_argument("id")

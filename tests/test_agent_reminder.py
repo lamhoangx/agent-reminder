@@ -471,6 +471,48 @@ class Codes(unittest.TestCase):
         self.assertNotIn("Already being asked about in another session", real)
         self.assertEqual(prompt("real2222", "làm AR1"), "")                           # a typed prompt: nothing printed
 
+    def test_open_builds_a_new_tab_with_a_slash_command(self):
+        """User 15/12: Run opens a new tab instead of running in the conversation the user is chatting in."""
+        self.run_r("add", "--title", 'Kiểm lại "crash" (3.2.0) — sau 24h; ok?', "--due", "now", "--run", "x",
+                   "--cwd", self.tmp.name)
+        env = {k: v for k, v in self.env.items() if k not in ("CLAUDE_CODE_ENTRYPOINT", "TERM_PROGRAM", "TMUX")}
+        self.env = dict(env, __CFBundleIdentifier="com.microsoft.VSCode")
+        how, argv, prompt = self.run_r("open", "AR1", "--via", "vscode", "--dry-run").stdout.splitlines()
+        # The extension keeps a link's leading / only for these characters; anything else and the skill never loads.
+        self.assertEqual(prompt, "/agent-reminder run AR1: Kiểm lại crash 3.2.0 sau 24h ok?")
+        self.assertIn("vscode://anthropic.claude-code/open?prompt=%2Fagent-reminder%20run%20AR1%3A%20Ki", argv)
+        self.env = dict(env, __CFBundleIdentifier="com.example.OtherEditor")
+        self.assertEqual(self.run_r("open", "AR1", "--via", "vscode", "--dry-run").stdout.splitlines()[0], "-")
+        self.env = dict(env, TMUX="/tmp/tmux-1/default,1,0")
+        how, argv, _ = self.run_r("open", "AR1", "--dry-run").stdout.splitlines()
+        self.assertEqual(how, "a new tmux window")
+        self.assertIn("-c %s -n AR1" % self.tmp.name, argv)
+        self.env = dict(env, CLAUDE_CODE_SESSION_ID="chat1111")              # nothing known to open a tab with
+        r = self.run_r("open", "AR1", ok=False)
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("send:\n/agent-reminder run AR1", r.stdout)
+        start = self.run_r("hook", stdin=json.dumps({"session_id": "next2222", "source": "startup"})).stdout
+        self.assertIn("Already being asked about in another session", start)  # the new tab is not offered it again
+        self.run_r("done", "AR1", "--result", "OK")
+        self.assertEqual(self.run_r("open", "AR1", "--dry-run", ok=False).returncode, 2)
+
+    def test_run_tab_prompt_takes_back_other_offers(self):
+        """A tab opened for AR1 got the session-start block first: it must not ask about AR2 mid-run."""
+        for title in ("một", "hai"):
+            self.run_r("add", "--title", title, "--due", "now", "--run", "x")
+        self.assertIn("Follow-up tasks due (2)", self.run_r("hook", stdin=json.dumps(
+            {"session_id": "tab11111", "source": "startup"})).stdout)
+        out = self.run_r("track", stdin=json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "tab11111",
+                                                    "prompt": "/agent-reminder run AR1: một"})).stdout
+        self.assertIn("opened to run follow-up task AR1", json.loads(out)["hookSpecificOutput"]["additionalContext"])
+        tasks = json.loads(Path(self.tmp.name, "tasks.json").read_text())["tasks"]
+        self.assertEqual([t.get("offers") for t in tasks], [{}, {}])
+        self.assertIn("Follow-up tasks due (2)", self.run_r("hook", stdin=json.dumps(
+            {"session_id": "other333", "source": "startup"})).stdout)                # offered elsewhere at once
+        out = self.run_r("track", stdin=json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "x9",
+                                                    "prompt": "/agent-reminder run AR99"})).stdout
+        self.assertIn("task AR99", out)                                              # unknown code: no exit 2
+
     def test_wait_about_a_task_reuses_its_code(self):
         """User 13/12: a conversation asking about AR35 must not get a new code (AR36 duplicated AR35)."""
         self.run_r("add", "--title", "sửa ngay_bang", "--due", "+1h", "--run", "x")    # AR1

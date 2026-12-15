@@ -102,7 +102,7 @@ A task `running` for more than 6 hours counts as stuck and is offered again. A t
   not stop the next `touch` from asking: Always allow gives exactly what Claude Code suggests, nothing more.
   Stop: `claude -p` asked "Red or Blue?", the text answer "Blue" came back and the run ended with `COLOR=Blue`.
   AskUserQuestion does not exist in `claude -p`, so that path is covered by unit tests only.
-## 5. Scheduled runs (Claude Desktop scheduled tasks)
+## 5. Scheduled runs (Claude Desktop scheduled tasks) and run tabs
 A scheduled run starts like a session with a person (entrypoint `claude-desktop`, ATTENDED=1) and SessionStart runs before the
 prompt exists, so the session-start hook cannot tell: it still adds the `[agent-reminder]` block and records an offer
 (`offers`). What happened before the fix (12–13/12/2026): the scheduled run's offer hid the task from real sessions for 20
@@ -111,6 +111,22 @@ scheduled run called agent-reminder-manager and copied the relay line into its r
 The fix: when the `UserPromptSubmit` hook sees a prompt starting with `<scheduled-task`, `scheduled_run()` withdraws every offer
 of that session (event `unoffered`), writes one `scheduled-task withdrew=…` line to `hook.log`, and adds context telling the
 scheduled run to ignore the session-start block. A scheduled run that stops to ask is still tracked as a waiting conversation.
+
+**Run tabs** (user 15/12/2026: an approved task used to run inside the conversation the user was chatting in). "Run" calls
+`reminder.py open AR7`, which first records an offer for the current session (a new tab's SessionStart runs as soon as the tab
+opens, before its prompt: seen 15/12 in VS Code) and then opens a tab whose first message is `/agent-reminder run AR7: <title>`:
+- `--via auto` picks the Claude Code VS Code extension when `CLAUDE_CODE_ENTRYPOINT=claude-vscode` (link
+  `vscode://anthropic.claude-code/open?prompt=…`, `vscode-insiders` for Insiders, other editors: exit 3), else `TMUX`, else
+  `TERM_PROGRAM` iTerm2 / Apple_Terminal (a new window: a tab would need Accessibility) / WezTerm. `--dry-run` prints it.
+- The VS Code link only fills the new tab's box; the user presses Enter. It keeps the leading `/` (a command) only when the text
+  holds letters, digits, spaces, `. , : / _` and a `-` / `?` after a letter (extension 2.1.347), so `command_safe()` turns
+  every other character of the title into a space.
+- When the `UserPromptSubmit` hook sees that message, `run_tab()` withdraws the session's offers (event `unoffered`, a
+  `run-tab AR7 withdrew=…` line in `hook.log`) and tells the tab to run AR7 only.
+- Exit 3: nothing could open a tab; the message is printed for the user to send in a tab of their own.
+- Checked 15/12: the VS Code tab opened (extension log, SessionStart in `hook.log`); `claude -p "/agent-reminder run AR1: …"`
+  on a scratch store loaded the skill, claimed, ran and closed AR1. The tmux / iTerm2 / Terminal / WezTerm commands are only
+  checked by `--dry-run` tests.
 ## 6. Push reminders
 - launchd `local.agent-reminder-notify` runs `reminder.py notify` every 5 minutes; one message merges waiting conversations and
   follow-up tasks that are due.

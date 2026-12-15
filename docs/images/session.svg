@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="452" viewBox="0 0 900 452" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13">
-  <title>A new Claude Code session: a waiting conversation is mentioned, then a due task is offered as Run now / Snooze / Drop</title>
+  <title>A new Claude Code session: a waiting conversation is mentioned, then a due task is offered as Run in a new tab / Snooze / Drop</title>
 
   <!-- window -->
   <rect x="0.5" y="0.5" width="899" height="451" rx="12" fill="#0d1117" stroke="#30363d"/>
@@ -34,7 +34,7 @@
   <!-- option 1, selected -->
   <rect x="30" y="286" width="840" height="48" rx="6" fill="#d97757" fill-opacity="0.14"/>
   <text x="40" y="305" font-weight="700" fill="#f0a07f">›</text>
-  <text x="56" y="305" font-weight="700" fill="#f0a07f">1. Run now (Recommended)</text>
+  <text x="56" y="305" font-weight="700" fill="#f0a07f">1. Run in a new tab (Recommended)</text>
   <text x="80" y="325" fill="#8b949e">Count NPE crashes in ChatScreen on 3.2.0 · about 3 min · read-only</text>
 
   <!-- option 2 -->

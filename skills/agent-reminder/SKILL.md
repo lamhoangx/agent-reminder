@@ -7,13 +7,15 @@ Two things get reminded:
 - **Follow-up tasks**: work an agent promised to do or re-check later. The session that records a task remembers nothing when it is due: every task must carry enough context for another session to continue it.
 - **Conversations waiting for the user**: an agent stopped to ask, the user got busy and forgot. Hooks track these on their own (section 6).
 Command: `python3 ~/.claude/skills/agent-reminder/scripts/reminder.py <command>`; written `reminder.py` below.
+Invoked as `/agent-reminder run AR7…`: this conversation was opened to run AR7 and the user already approved it in another one. Go straight to section 3, "Running it".
 ```
 session A: done, needs a check later   → reminder.py add …                 (AR7, due 15:00)
 15:00, no session open                 → launchd pushes one message through the notify command, if set up
 15:00+, session B opens                → SessionStart hook sees AR7 is due, tells Claude
 session B: agent-reminder-manager      → quick read-only check → digest
-           AskUserQuestion             → Run now / Snooze / Drop
-           Run                         → claim → do it → done
+           AskUserQuestion             → Run in a new tab / Snooze / Drop
+           Run                         → reminder.py open AR7, then B goes on with its own work
+new tab:   /agent-reminder run AR7     → claim → do it → done
 ```
 ## 1. Recording a follow-up task
 When:
@@ -55,7 +57,7 @@ The `SessionStart` hook runs when a new session opens or on `/clear`, only in se
    - question: `AR7 (Release 3.2.0) Re-check crashes of 3.2.0 (late 1h20): ready, Crashlytics has 24 hours of data. What now?`
    - header: `Task AR7`
    - options:
-     - `Run now`: add "(Recommended)" when the digest proposes running it. description: what it will do, about how many minutes, whether it writes or changes anything.
+     - `Run in a new tab`: add "(Recommended)" when the digest proposes running it. description: what it will do, about how many minutes, whether it writes or changes anything.
      - `Snooze until <time the digest proposes>`
      - `Drop this task`
    - If the user wants another time they pick Other and type it.
@@ -64,7 +66,12 @@ No task runs before the user picks "Run". Scheduled runs skip this whole section
 ## 3. Run, snooze, drop
 - Snooze: `reminder.py snooze AR7 --due "16:30" --note "<reason>"`.
 - Drop: `reminder.py cancel AR7 --note "<reason>"`.
-- Run: after finishing what the user is asking for, unless the user says to do it first.
+- Run: right away, `reminder.py open AR7`. It opens a new tab whose first message is `/agent-reminder run AR7: <title>`; that tab runs the task and this conversation goes on with its own work. Never run the task here.
+  - VS Code (Claude Code extension): a new Claude Code tab opens with that message in its box. A link never sends on its own: tell the user in one line to press Enter in the new tab.
+  - Terminal: a new tmux window, iTerm2 tab, Terminal window or WezTerm tab starts `claude` with that message in the task's directory.
+  - Exit 3: no tab could be opened; it printed the message. Tell the user to open a new tab and send it. Run the task in this conversation only if the user says so ("run it here"), then follow "Running it".
+  - Exit 2: another session is running it, or it is closed: tell the user.
+- Running it (in the tab opened for it, or after the user said to run it here):
   1. `reminder.py claim AR7`. Exit code 2 means another session is running it: tell the user, skip it.
   2. `reminder.py show AR7`: re-read the whole context. Work in the `where` directory (absolute path), load the `skill` if there is one.
   3. Follow `run`. Any step that writes outside (push, rollout, sync, deploy, sending messages) still follows the normal rules of the repo and memory: if those say ask first, ask first. Approving a follow-up task does not approve those steps.
@@ -93,6 +100,7 @@ Every follow-up task, and every waiting conversation once it is shown to the use
 | Open tasks | `reminder.py list` |
 | Tasks that are due | `reminder.py due` |
 | Details | `reminder.py show AR7 AR8` |
+| Run one in a new tab (approved) | `reminder.py open AR7` (`--dry-run` shows what would open) |
 | Recently done / dropped | `reminder.py list --done` |
 | Edit | `reminder.py edit AR7 --run "…" --due "tomorrow 10h"` |
 | Review now in this session | call the `agent-reminder-manager` agent as in section 2 |

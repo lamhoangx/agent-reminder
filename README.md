@@ -8,7 +8,7 @@ Reminders for AI agents in [Claude Code](https://claude.com/claude-code). Work a
 
 ## What it does
 
-- **Follow-up tasks.** The agent finishes something that can only be checked later (tomorrow's logs, CI, a rollout, a test on your device) and records a task with its full context. When the task is due, the next session asks you **Run now / Snooze / Drop**. Nothing runs without your approval.
+- **Follow-up tasks.** The agent finishes something that can only be checked later (tomorrow's logs, CI, a rollout, a test on your device) and records a task with its full context. When the task is due, the next session asks you **Run in a new tab / Snooze / Drop**. Nothing runs without your approval.
 - **Conversations waiting for you.** A conversation stopped on a question, a choice box or a permission prompt, and you have not answered. The next session tells you in one line.
 - **One code per item**, always shown with its conversation name: `AR7 (Fix login crash)`. Say "AR7 done" in any session to close it.
 - **Your phone (optional).** Telegram reminders while no session is open, and answers to prompts from your phone (away mode).
@@ -63,7 +63,7 @@ When a task is due, the next session you open (or `/clear`) looks like this:
 ![A due task at the start of a session](docs/images/session.svg)
 
 - A read-only agent prechecks the task first (is the data there yet?).
-- **Run now:** the session claims the task, does it and closes it.
+- **Run in a new tab:** a new Claude Code tab opens for the task (in VS Code, press Enter there; in tmux, iTerm2, Terminal or WezTerm it starts on its own). That tab claims the task, does it and closes it; the conversation you are in keeps going.
 - A resumed session is not told. Open a new one.
 
 <details>
@@ -89,6 +89,7 @@ python3 ~/.claude/skills/agent-reminder/scripts/reminder.py add \
 |---|---|
 | `add`, `edit` | record or change a task |
 | `list`, `due`, `show [AR7]` | open tasks, due tasks, details |
+| `open AR7 [--dry-run]` | open a new tab that runs the task |
 | `claim`, `release`, `done`, `snooze`, `cancel`, `note` | run, give back, close, postpone, drop, record a precheck |
 | `waiting` | conversations waiting for you; `waiting --clear AR12` stops reminding one |
 | `notify [--dry-run]` | send (or preview) the push message |

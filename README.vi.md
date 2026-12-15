@@ -63,7 +63,7 @@ Tới hạn, phiên mới mở (hoặc sau `/clear`) trông như sau:
 ![Việc chờ tới hạn lúc mở phiên](docs/images/session.svg)
 
 - Một agent chỉ đọc kiểm trước xem việc đã sẵn sàng chưa (có dữ liệu chưa).
-- **Run now:** phiên đó nhận việc, làm, rồi đóng lại.
+- **Run in a new tab:** một tab Claude Code mới mở ra cho việc đó (VS Code: bấm Enter ở tab đó; tmux, iTerm2, Terminal hay WezTerm: tự chạy). Tab đó nhận việc, làm, rồi đóng lại; conversation bạn đang chat vẫn tiếp tục.
 - Phiên mở lại (resume) thì không được báo. Mở phiên mới.
 
 <details>
@@ -89,6 +89,7 @@ python3 ~/.claude/skills/agent-reminder/scripts/reminder.py add \
 |---|---|
 | `add`, `edit` | ghi, sửa việc |
 | `list`, `due`, `show [AR7]` | việc đang mở, việc tới hạn, chi tiết |
+| `open AR7 [--dry-run]` | mở tab mới chạy việc đó |
 | `claim`, `release`, `done`, `snooze`, `cancel`, `note` | nhận chạy, trả lại, đóng, hoãn, bỏ, ghi kết quả kiểm trước |
 | `waiting` | conversation đang chờ bạn; `waiting --clear AR12` thôi nhắc một cái |
 | `notify [--dry-run]` | gửi (hoặc xem trước) tin nhắc |
