@@ -8,8 +8,8 @@ Reminders for AI agents in [Claude Code](https://claude.com/claude-code). Work a
 
 ## What it does
 
-- **Follow-up tasks.** The agent finishes something that can only be checked later (tomorrow's logs, CI, a rollout, a test on your device) and records a task with its full context. When the task is due, the next session asks you **Run in a new tab / Snooze / Drop**. Nothing runs without your approval.
-- **Conversations waiting for you.** A conversation stopped on a question, a choice box or a permission prompt, and you have not answered. The next session tells you in one line.
+- **Follow-up tasks.** The agent finishes something that can only be checked later (tomorrow's logs, CI, a rollout, a test on your device) and records a task with its full context. When the task is due, the next session asks you **Run in a new tab / Snooze / Drop**, once its own work is done. Nothing runs without your approval.
+- **Conversations waiting for you.** A conversation stopped on a question, a choice box or a permission prompt, and you have not answered. The next session tells you in one line at the end of its own work, never in the middle of it.
 - **One code per item**, always shown with its conversation name: `AR7 (Fix login crash)`. Say "AR7 done" in any session to close it.
 - **Your phone (optional).** Telegram reminders while no session is open, and answers to prompts from your phone (away mode).
 

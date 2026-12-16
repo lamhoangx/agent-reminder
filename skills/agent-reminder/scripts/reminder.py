@@ -657,6 +657,19 @@ ASK_WORDS = re.compile(  # phrases asking the user to decide, without a "?" (Vie
     r"(có muốn|muốn tôi|bạn (hãy |cứ )?(chọn|duyệt|xác nhận|đồng ý|quyết)|cần bạn (chọn|duyệt|xác nhận|quyết|trả lời)|"
     r"chờ bạn (chọn|duyệt|xác nhận|quyết|trả lời)|chọn (một|phương án|cách)|đồng ý không|làm tiếp không|"
     r"want me to|should i\b|shall i\b|do you want|which (one|option)|please confirm|let me know (if|which))", re.I)
+# The same words after a negation report a state, they ask nothing: 16/12/2026 "Hiện không còn cuộc nào chờ bạn trả
+# lời." (no conversation is waiting for you any more) became a wait of its own (AR120).
+NEGATED_ASK = re.compile(r"(không|chẳng|chả)\s+(còn|có)\b|\bhết\s+(cuộc|việc|câu|gì)|"
+                         r"\bno\s+(more|other|one|conversations?|questions?)\b|\b(nothing|none|nobody)\b", re.I)
+
+
+def asks_by_words(text):
+    """ASK_WORDS in a sentence with no negation before them (in the same sentence)."""
+    for m in ASK_WORDS.finditer(text):
+        before = re.split(r"[.!;:\n]", text[:m.start()])[-1]
+        if not NEGATED_ASK.search(before):
+            return True
+    return False
 
 
 # A sentence quoted from somewhere else ("…luôn không?") is not this message's question: 15/12/2026 a reply that
@@ -690,7 +703,7 @@ def attended():
 RELAY_CODE = re.compile(r"\b%s(\d+)\b" % CODE_PREFIX, re.I)
 RELAY_WORDS = re.compile(r"(another|other)\s+(conversation|session)|(asked|asking|waiting)\s+(permission\s+)?\d+\w*\s+ago|"
                          r"(is|are)\s+(still\s+)?waiting\s+for\s+(you|your)|"   # English
-                         r"(conversation|phiên|cuộc trò chuyện)\s+khác|đang\s+(chờ|hỏi|dừng)|hỏi\s+\d+\w*\s+trước|"   # Vietnamese
+                         r"(conversation|phiên|cuộc(\s+trò\s+chuyện)?)\s+khác|đang\s+(chờ|hỏi|dừng)|hỏi\s+\d+\w*\s+trước|"   # Vietnamese
                          r"\(\s*conversation\b|conversation\s+[\"“]", re.I)
 
 
@@ -711,7 +724,7 @@ def ask_text(msg, other_codes=()):
         if is_relay_line(bare, other_codes):
             continue
         own = QUOTED.sub("", bare)   # only the words this message wrote itself can ask
-        if "?" in own or ASK_WORDS.search(own):
+        if "?" in own or asks_by_words(own):
             ln = re.sub(r"[*_]{2}|^[-*>#\s]+", "", ln).strip()
             return ln if len(ln) <= 160 else ln[:157] + "…"
     return None
@@ -1119,14 +1132,9 @@ def late_words(t, ref):
 
 
 def needs_notify(t, ref):
-    """Due, not reminded yet, and not offered in any session since it became due
-    (the user already saw it in a conversation)."""
-    if t["status"] != "pending" or t.get("notified_at"):
-        return False
-    due = parse_ts(t["due"])
-    if due > ref:
-        return False
-    return not any(parse_ts(at) >= due for at in (t.get("offers") or {}).values())
+    """Due and not reminded yet. An offer at session start does not count as seen: a session brings due tasks up
+    only once its own work is done, which can be much later or never (user 16/12/2026), so the push still goes."""
+    return t["status"] == "pending" and not t.get("notified_at") and parse_ts(t["due"]) <= ref
 
 
 def tg(s):
@@ -1574,15 +1582,28 @@ def offered_elsewhere(t, sid, ref):
     return None
 
 
+# User 16/12/2026: a conversation whose own work is not finished never mentions other ARs; the push message reminds
+# the user meanwhile. The notice used to open the first reply ("At the START of your first reply"), in the middle of
+# work the user had just asked for.
+FOCUS_FIRST = ("[agent-reminder] Focus on this conversation's own work first: while the user's request is unfinished do not "
+               "mention, check or ask about the items below, not at the start of a reply, not in the middle of the work "
+               "(a push message reminds the user of them when push is set up). They come up only in a reply that finishes "
+               "the user's request and does not stop to ask the user anything; a reply that ends with a question to the "
+               "user is not finished. Exception: the user's own message is about them (asks what is waiting, says "
+               "\"AR7 done\").")
+
+
 def hook_text(fresh, recent, upcoming, waits, ref):
-    rows = []
+    rows = [FOCUS_FIRST] if waits or fresh else []
     if waits:
         rows.append("[agent-reminder] Other conversations stopped and are waiting for the user's decision (%d):" % len(waits))
         rows += ["- " + wait_line(e, ref) for e in waits[:5]]
-        rows.append("At the START of your first reply (not at the end), tell the user in exactly one line: each conversation as "
-                    "`AR12 (conversation name)` as written above, and what each is asking, in a few words. "
-                    "Do not copy the whole question and do not end the line with a question mark: it is a notice, not a question "
-                    "of this session (the hook will not track that line as a waiting question). "
+        rows.append("At the END of the first reply that finishes the user's request, once only: run `/usr/bin/python3 {0} "
+                    "waiting` (the list above may be old) and add one last line, `Other conversations waiting for you:` "
+                    "(in the user's language, e.g. `Cuộc khác đang chờ bạn:`), then each conversation it still lists as "
+                    "`AR12 (conversation name)` and what it asks, in a few words. None left: write nothing about them. "
+                    "Do not copy the whole question and do not end the line with a question mark: it is a notice, not a "
+                    "question of this session (the hook will not track that line as a waiting question). "
                     "User says \"AR… done\": `/usr/bin/python3 {0} done AR… --result \"<user's words>\"`; \"stop reminding AR…\": "
                     "`/usr/bin/python3 {0} waiting --clear AR…` (a code tagged \"(task)\" means the task stays open, only the "
                     "conversation's reminder stops).".format(SCRIPT))
@@ -1599,13 +1620,13 @@ def hook_text(fresh, recent, upcoming, waits, ref):
     if fresh:
         ids = " ".join(code(t["id"]) for t in fresh)
         rows += [
-            "In the first reply of this session (skill `agent-reminder`, section \"Session start\"):",
-            "1. Call the Agent with subagent_type \"agent-reminder-manager\" (in the background if possible), prompt: \"Review follow-up tasks: %s\"." % ids,
+            "Only once the user's request is finished (skill `agent-reminder`, section \"Session start\"), never before:",
+            "1. Call the Agent with subagent_type \"agent-reminder-manager\", prompt: \"Review follow-up tasks: %s\"." % ids,
             "   If there is no such agent: run `/usr/bin/python3 %s show %s` yourself and check as the agent would." % (SCRIPT, ids),
-            "2. Keep doing what the user just asked as usual; do not make the user wait for this review.",
-            "Write each code to the user as listed above, `AR7 (conversation name)`, never a bare AR7.",
-            "3. When the digest is back: ask for approval with AskUserQuestion, one question per task (at most 4): "
+            "   A task the digest reports as done or dropped meanwhile: leave it out.",
+            "2. Ask for approval with AskUserQuestion, one question per task (at most 4): "
             "Run in a new tab / Snooze until <time> / Drop. Do not run any task before it is approved.",
+            "Write each code to the user as listed above, `AR7 (conversation name)`, never a bare AR7.",
             "Run = `/usr/bin/python3 %s open AR7` right away: a new tab runs the task, never this conversation." % SCRIPT,
             "When the user reports a code as done (\"AR7 done\", even a task not listed above): "
             "`/usr/bin/python3 %s done AR7 --result \"<user's words>\"`." % SCRIPT,

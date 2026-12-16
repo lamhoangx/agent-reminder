@@ -431,6 +431,35 @@ class Codes(unittest.TestCase):
         self.ask("iiii9999", "Task AR7 is due, run it now?")                          # a real question about a task: kept
         self.assertIn("iiii9999", self.run_r("waiting", "--json").stdout)
 
+    def test_negated_ask_words_are_not_a_question(self):
+        """16/12: 'Hiện không còn cuộc nào chờ bạn trả lời.' matched 'chờ bạn trả lời' and became a wait (AR120)."""
+        self.ask("aaaa1111", "Hiện không còn cuộc nào chờ bạn trả lời.")
+        self.ask("bbbb2222", "Đã xong, không có gì cần bạn chọn.")
+        self.assertIn("no conversation is waiting", self.run_r("waiting").stdout)
+        self.ask("cccc3333", "Không còn lỗi. Cần bạn duyệt để push.")              # the negation is in another sentence
+        self.ask("dddd4444", "Cần bạn chọn phương án A hoặc B.")
+        out = self.run_r("waiting", "--json").stdout
+        self.assertIn("cccc3333", out)
+        self.assertIn("dddd4444", out)
+
+    def test_session_start_waits_until_the_work_is_done(self):
+        """User 16/12: a conversation does not mention other ARs while its own work is unfinished; the notice goes
+        at the end of the reply that finishes it, and that closing line is not a question of its own."""
+        self.run_r("add", "--title", "đến hạn", "--due", "now", "--run", "x")         # AR1
+        self.ask("aaaa1111", "Chọn A hay B?")                                         # AR2 once shown
+        ctx = json.loads(self.run_r("hook", stdin=json.dumps({"session_id": "bbbb2222", "source": "startup"})).stdout)
+        ctx = ctx["hookSpecificOutput"]["additionalContext"]
+        self.assertTrue(ctx.startswith("[agent-reminder] Focus on this conversation's own work first"), ctx)
+        self.assertIn("At the END of the first reply that finishes", ctx)
+        self.assertNotIn("START", ctx)
+        self.assertNotIn("in the background", ctx)                                   # no review before the work is done
+        self.assertIn("/done_AR1", self.run_r("notify", "--dry-run").stdout)          # offered at start, still pushed
+        self.ask("bbbb2222", "Đã sửa xong, test xanh.\nCuộc khác đang chờ bạn: AR2 (Conversation aaaa1111) hỏi bạn chọn A hay B")
+        self.ask("cccc3333", "Done, tests pass.\nOther conversations waiting for you: AR2 (Conversation aaaa1111) asks which option, A or B")
+        out = self.run_r("waiting", "--json").stdout
+        self.assertNotIn("bbbb2222", out)
+        self.assertNotIn("cccc3333", out)
+
     def test_relay_naming_a_waiting_code_is_not_a_question(self):
         """12/12 a scheduled run ended with 'AR34 (conversation …): vẫn chờ bạn quyết …' and became a wait itself."""
         self.ask("aaaa1111", "Commit không?")

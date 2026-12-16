@@ -41,11 +41,12 @@ A task `running` for more than 6 hours counts as stuck and is offered again. A t
 ## 4. Tracking waiting conversations
 | Event | Recorded as |
 |---|---|
-| `Stop`: the last 3 lines of the reply hold a question (a `?` outside code / URLs, or a request: "want me to…", "do you want…", "please confirm…", or the Vietnamese "bạn muốn…", "cần bạn chọn…") | waiting: question |
+| `Stop`: the last 3 lines of the reply hold a question (a `?` outside code / URLs, or a request: "want me to…", "do you want…", "please confirm…", or the Vietnamese "bạn muốn…", "cần bạn chọn…"; a request after a negation in the same sentence, "không còn cuộc nào chờ bạn trả lời", "nothing … to confirm", reports a state and does not count: AR120, 16/12/2026) | waiting: question |
 | `PreToolUse` AskUserQuestion (a choice box is open) | waiting: question |
 | `Notification` permission_prompt / elicitation_dialog | waiting: permission (a choice box also sends one about 6 s after it opens: the question wait recorded by `PreToolUse` stays) |
 | The user types (`UserPromptSubmit`), answers the choice box (`PostToolUse`), closes the session (`SessionEnd`), a `Stop` with no question | no longer waiting |
-- The line relaying another conversation (the first line of the first reply) is not a question of the session writing it. If it
+- The line relaying another conversation (the last line of the reply that finishes the session's own work, `Other
+  conversations waiting for you: …`; it was the first line of the first reply until 16/12/2026) is not a question of the session writing it. If it
   counted, every relay line would become a new waiting conversation and the next session would relay it again, without end.
   `is_relay_line` skips a line holding the AR code of another waiting conversation, or an AR code together with "another
   conversation" / "asked … ago" / "is waiting for you" / "(conversation …" (and the Vietnamese "conversation khác" / "đang chờ" /
@@ -143,8 +144,9 @@ opens, before its prompt: seen 15/12 in VS Code) and then opens a tab whose firs
   each; replaying that day's `hook.log` with the new rule: 5 messages, still all 11 reminders. A 10-minute floor (first
   reminder at 15) merges more but reminds 2 conversations the user answered a minute later. The floor was 3 minutes under the
   first reminder (12 for 15, 7 for 10); with the first at 5 it stays at 5, since 2 would remind questions 2 minutes old.
-- Follow-up tasks: reminded only once, when due, all tasks that just became due in one message with titles only. A task that was
-  already offered in a conversation after its due time is not pushed. Snoozing or changing the due time reminds again at the new
+- Follow-up tasks: reminded only once, when due, all tasks that just became due in one message with titles only. A task offered
+  at a session start is pushed too: a session brings it up only once its own work is done, maybe much later (user 16/12/2026;
+  before, an offer counted as seen and cancelled the push). Snoozing or changing the due time reminds again at the new
   time. A failed send is retried next run.
 - Sent through `notify_cmd` in `config.json` (or the variable `AGENT_REMINDER_NOTIFY_CMD`). Without one nothing is sent: tasks
   and conversations wait for the start of the next session.
