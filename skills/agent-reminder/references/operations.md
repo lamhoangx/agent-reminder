@@ -51,6 +51,12 @@ A task `running` for more than 6 hours counts as stuck and is offered again. A t
   `is_relay_line` skips a line holding the AR code of another waiting conversation, or an AR code together with "another
   conversation" / "asked … ago" / "is waiting for you" / "(conversation …" (and the Vietnamese "conversation khác" / "đang chờ" /
   "hỏi … trước").
+- That line is written once per conversation. `waiting.json` key `relays` keeps the sessions whose start listed waiting
+  conversations: `told` at `SessionStart`, `used` at the first `Stop` with no question or with a relay line in its last 3
+  lines (`relays_wait`), then the next `UserPromptSubmit` of that session prints `RELAY_USED` (do not write the line again)
+  and drops the entry; a scheduled run or a run tab drops it at once. 16/12/2026 a session read "once only" at its start and
+  still repeated the line in 5 replies over 5 hours, 4 after the other conversation was answered (AR122). `hook.log`:
+  `Stop relay used`, `UserPromptSubmit relay notice`.
 - No hook reports that a permission prompt was answered: if the transcript grows more than 20 seconds after the prompt, it counts
   as answered. Waiting for more than 48 hours is dropped.
 - A conversation gets its AR code only when it is shown to the user (session-start hook, push message, `list`, `waiting`), so a

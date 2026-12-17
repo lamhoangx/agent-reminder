@@ -681,6 +681,27 @@ QUOTED = re.compile(r'"[^"\n]*"|“[^”\n]*”|«[^»\n]*»')
 def drop_old_waiting(w):
     cutoff = now() - dt.timedelta(hours=WAITING_DROP_H)
     w["sessions"] = {s: e for s, e in w["sessions"].items() if parse_ts(e["since"]) >= cutoff}
+    if "relays" in w:
+        w["relays"] = {s: e for s, e in w["relays"].items() if parse_ts(e["since"]) >= cutoff}
+
+
+# waiting.json "relays": sessions whose start listed other waiting conversations. "told" at session start;
+# "used" once a reply ended without a question (the reply that finishes the work, where the list goes) or relayed
+# the list; the next prompt of that session then says not to list them again. 16/12/2026 a session repeated the
+# start-of-session line "Cuộc khác đang chờ bạn: AR137 …" at the end of 5 replies over 5 hours, 4 of them after
+# AR137 was answered, although the text said "once only" (AR122): an instruction read once at session start is
+# re-applied to every finished reply; a note at the right prompt is not.
+RELAY_USED = ("[agent-reminder] This conversation already had its one turn to tell the user about the other "
+              "conversations waiting (the line at the end of the reply that finished the work). Do not write that line "
+              "again: the session-start list is old now. Only if the user asks what is waiting: run "
+              "`/usr/bin/python3 %s waiting`." % SCRIPT)
+
+
+def relays_wait(msg, other_codes=()):
+    """True when the last 3 lines of a message (outside code) relay another conversation's wait (is_relay_line)."""
+    body = re.sub(r"```.*?```", "", msg or "", flags=re.S)
+    lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
+    return any(is_relay_line(re.sub(r"`[^`]*`|https?://\S+", "", ln), other_codes) for ln in lines[-3:])
 
 
 def wait_store(write=False):
@@ -981,15 +1002,20 @@ def cmd_track(a):
         return
     ev, sid = d.get("hook_event_name"), d.get("session_id") or session_id()
     entry = remote = None
+    relay = None   # Stop: "used" when this reply used up the session-start list; UserPromptSubmit: "drop" / "tell"
     prompt = (d.get("prompt") or "") if ev == "UserPromptSubmit" else ""
+    if ev == "UserPromptSubmit":
+        relay = "tell"
     if ev == "UserPromptSubmit" and sid and SCHEDULED_PROMPT.match(prompt):
         scheduled_run(sid, now())
+        relay = "drop"   # it already says to ignore the session-start block (and prints the one stdout)
     elif ev == "UserPromptSubmit" and is_away():   # someone typed at a terminal: they are back
         with contextlib.suppress(FileNotFoundError):
             os.remove(AWAY)
         hook_log("away off: the user typed in session %s" % sid[:8])
     if ev == "UserPromptSubmit" and sid and (m := RUN_PROMPT.match(prompt)):
         run_tab(sid, int(m.group(1)))
+        relay = "drop"
     if ev == "Stop":
         # Only conversation codes: a question naming a task code is this session's own wait about that task
         # (task_of), folded into one line per task where it is shown, so it cannot start a chain of new codes.
@@ -997,6 +1023,8 @@ def cmd_track(a):
                   if s != sid and e.get("code_id") and not e.get("about_task")]
         q = ask_text(d.get("last_assistant_message"), others)
         entry = q and {"kind": "question", "text": q}
+        if not q or relays_wait(d.get("last_assistant_message"), others):
+            relay = "used"
         if q and is_away():   # the reply on Telegram goes back to Claude as the Stop hook's block reason
             remote = {"reply": True, "message": (d.get("last_assistant_message") or "")[-REPLY_TAIL:]}
     elif ev == "PreToolUse" and d.get("tool_name") == "AskUserQuestion":
@@ -1049,6 +1077,17 @@ def cmd_track(a):
             hook_log("track session=%s %s wait %s: %s" % (sid[:8], ev, entry["kind"], entry["text"][:80]))
         elif w["sessions"].pop(sid, None):
             hook_log("track session=%s %s clear" % (sid[:8], ev))
+        state = (w.get("relays") or {}).get(sid, {}).get("state")
+        notice = relay == "tell" and state == "used"
+        if relay == "used" and state == "told":
+            w["relays"][sid]["state"] = "used"
+            hook_log("track session=%s Stop relay used" % sid[:8])
+        elif notice or (relay == "drop" and state):
+            del w["relays"][sid]
+    if notice:   # nothing else printed on this UserPromptSubmit (scheduled run / run tab are "drop")
+        hook_log("track session=%s UserPromptSubmit relay notice" % sid[:8])
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": RELAY_USED}},
+                         ensure_ascii=False))
     if remote:
         ask_remote(sid, entry)
 
@@ -1669,6 +1708,9 @@ def cmd_hook(a):
             log_event(t, "offered", session=sid)
     assign_wait_codes(waits[:5])   # the lines hook_text will show
     hook_log("%s due=%d fresh=%d recent=%d waiting=%d" % (info, len(due), len(fresh), len(recent), len(waits)))
+    if waits:   # listed once: the reply that finishes the work uses it up (RELAY_USED)
+        with wait_store(write=True) as w:
+            w.setdefault("relays", {})[sid] = {"since": ref.isoformat(), "state": "told"}
     if not due and not waits:
         return
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",

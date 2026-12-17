@@ -460,6 +460,36 @@ class Codes(unittest.TestCase):
         self.assertNotIn("bbbb2222", out)
         self.assertNotIn("cccc3333", out)
 
+    def test_waiting_list_is_relayed_once(self):
+        """AR122 16/12: a session wrote 'Cuộc khác đang chờ bạn: AR137 …' at the end of 5 replies, 4 of them after
+        AR137 was answered. The reply that finishes the work uses the list up; the next prompt says so, once."""
+        self.ask("aaaa1111", "Chọn A hay B?")                                         # AR1 once shown
+        start = lambda sid: self.run_r("hook", stdin=json.dumps({"session_id": sid, "source": "startup"})).stdout
+        prompt = lambda sid, text="tiếp đi": self.run_r("track", stdin=json.dumps(
+            {"hook_event_name": "UserPromptSubmit", "session_id": sid, "cwd": self.tmp.name, "prompt": text})).stdout
+        self.assertIn("AR1", start("bbbb2222"))
+        self.assertEqual(prompt("bbbb2222"), "")                                      # work not finished yet: nothing
+        self.ask("bbbb2222", "Đã sửa, commit luôn không?")                            # ends with a question: not used
+        self.assertEqual(prompt("bbbb2222", "commit đi"), "")
+        self.ask("bbbb2222", "Đã commit.\nCuộc khác đang chờ bạn: AR1 (Conversation aaaa1111) hỏi chọn A hay B")
+        out = prompt("bbbb2222", "việc khác")
+        self.assertIn("Do not write that line again", json.loads(out)["hookSpecificOutput"]["additionalContext"])
+        self.ask("bbbb2222", "Xong việc khác.")
+        self.assertEqual(prompt("bbbb2222"), "")                                      # said once only
+        self.assertIn("AR1", start("cccc3333"))                                       # a finished reply without the
+        self.ask("cccc3333", "Đã xong.")                                              # line also uses the list up
+        self.assertIn("Do not write that line again", prompt("cccc3333"))
+        start("dddd4444")                                                             # relayed in a reply that still
+        self.ask("dddd4444", "Cuộc khác đang chờ bạn: AR1 (Conversation aaaa1111)\nPush không?")   # asks: used up
+        self.assertIn("Do not write that line again", prompt("dddd4444"))
+        self.run_r("add", "--title", "đến hạn", "--due", "now", "--run", "x")         # AR2, due
+        start("eeee5555")
+        self.assertIn("run follow-up task AR2", prompt("eeee5555", "/agent-reminder run AR2: đến hạn"))
+        self.ask("eeee5555", "AR2 xong.")
+        self.assertEqual(prompt("eeee5555"), "")                                      # a run tab ignores the block
+        relays = json.loads(Path(self.tmp.name, "waiting.json").read_text())["relays"]
+        self.assertEqual(relays, {})
+
     def test_relay_naming_a_waiting_code_is_not_a_question(self):
         """12/12 a scheduled run ended with 'AR34 (conversation …): vẫn chờ bạn quyết …' and became a wait itself."""
         self.ask("aaaa1111", "Commit không?")
