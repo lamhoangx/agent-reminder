@@ -131,6 +131,20 @@ Không dùng Telegram (mặc định) thì **không có gì rời khỏi máy**:
 - Dùng bot không chương trình nào khác đọc (Telegram chỉ giao tin của một bot cho một chương trình).
 - Bấm `/done_AR7` trong tin để đóng mục đó.
 - Tắt: `./install.sh setup --no-telegram`.
+- Tin nhắn bằng tiếng Việt: thêm `"lang": "vi"` vào `~/.claude-agent-reminder/config.json`.
+
+### Reply để làm tiếp
+
+Reply một tin có mã AR, hoặc tự gõ mã (`AR7 push đi`). Không cần bật chế độ vắng mặt; câu hỏi cũ hay đã trả lời rồi cũng được.
+
+1. Conversation của mã đó nhận lời của bạn và chạy thêm một lượt, trong một tiến trình `claude` riêng. Nếu nó đang làm việc, tin của bạn chờ tới khi nó xong.
+2. Kết quả gửi về dưới đúng mã đó. Reply tin kết quả để làm tiếp.
+3. Conversation không mở lại được, hoặc việc hẹn không có conversation, thì mở conversation mới trong cùng thư mục.
+
+- **Hỏi quyền gửi về điện thoại**, kèm lệnh hoặc nội dung sửa file. Các lượt này luôn chạy ở chế độ quyền `default`, kể cả khi tab đang bỏ qua hỏi quyền.
+- **Cho phép hết lượt này** thì không hỏi nữa tới khi Claude trả lời xong: mọi lệnh đều chạy, kể cả xoá, push, gửi tin. Tin kết quả liệt kê những lệnh đã chạy như vậy. Luật `deny` của bạn vẫn có hiệu lực.
+- Tab đang mở sẵn conversation không hiện lượt này. Khi bạn gõ tiếp ở đó, Claude được báo phần đã bỏ lỡ. Muốn xem: bấm ⌘R trong app Claude Desktop, chỗ khác thì đóng conversation rồi mở lại.
+- `claude` lấy từ `claude_cmd` trong `config.json`, rồi `PATH`, rồi bản trong extension VS Code.
 
 ### Chế độ vắng mặt
 

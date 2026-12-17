@@ -30,12 +30,14 @@ HOME = os.path.expanduser(os.environ.get("AGENT_REMINDER_HOME", "~/.claude-agent
 ALIVE = os.path.join(HOME, "telegram-serve.alive")   # serve touches it after every read of updates
 ALIVE_S = 120                                         # reads come at least every ~50 s
 API = os.environ.get("TELEGRAM_API", "https://api.telegram.org")   # tests point it at a local server
-TARGET = re.compile(r"\bAR\d+(?:\.\d+)?\b", re.I)    # the first AR code of a message is what a reply answers
-BUTTON = re.compile(r"ar:(AR\d+(?:\.\d+)?):(allow|always|deny|yes|no|\d+)", re.I)
+TARGET = re.compile(r"\bAR\d+(?:\.\d+)?\b", re.I)    # a message or a reply showing one goes to `reminder.py say`
+NOT_ABOUT_AN_AR = 4                                    # its exit status when the words are for no code
+BUTTON = re.compile(r"ar:(AR\d+(?:\.\d+)?):(allow|all|always|deny|yes|no|\d+)", re.I)
 COMMANDS = [("away", "Send questions from Claude Code here, with buttons to answer"),
             ("back", "Ask in the terminal again"),
             ("done", "/done AR7 [result]: close a follow-up task or stop reminding a conversation")]
-HELP = ("agent-reminder. Tap a button under a question, or reply to the question with your answer.\n"
+HELP = ("agent-reminder. Tap a button under a question, or reply to any message about an AR: its conversation goes on "
+        "with your words. Or write the code yourself: AR7 push it.\n"
         "/away: questions from Claude Code come here\n/back: they are asked in the terminal again\n"
         "/done AR7 [result]: close a follow-up task, or stop reminding a conversation")
 
@@ -143,11 +145,12 @@ def handle(bot, update, run=run_reminder):
         return
     text = (msg.get("text") or "").strip()
     replied = msg.get("reply_to_message") or {}
-    target = (replied.get("from") or {}).get("is_bot") and TARGET.search(replied.get("text") or "")
-    if target and text and not text.startswith("/"):
-        rc, out = run("answer", target.group(0), "--text", text)
-        log("reply to %s → %s" % (target.group(0), rc))
-        return bot.send(html.escape(("✅ " if rc == 0 else "") + out))
+    shown = (replied.get("text") or "") if (replied.get("from") or {}).get("is_bot") else ""
+    if text and not text.startswith("/") and (TARGET.search(text) or TARGET.search(shown)):
+        rc, out = run("say", "--text=" + text, "--replied=" + shown)
+        log("message about an AR → %s" % rc)
+        if rc != NOT_ABOUT_AN_AR:
+            return bot.send(html.escape(("✅ " if rc == 0 else "") + out))
     head, _, arg = text.partition(" ")
     name = head[1:].split("@")[0].lower() if head.startswith("/") else ""
     tap = re.fullmatch(r"done_(ar\d+)", name)   # /done_AR7, tappable in a reminder

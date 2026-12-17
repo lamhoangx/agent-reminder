@@ -23,11 +23,13 @@ Contents: 1. Install · 2. Store and logs · 3. Hooks · 4. Tracking waiting con
 ## 2. Store and logs
 `~/.claude-agent-reminder/`:
 - `tasks.json`: follow-up tasks, guarded by flock (many sessions can write at once).
-- `waiting.json`: conversations waiting for the user.
+- `waiting.json`: conversations waiting for the user (`sessions`); which conversation each code stands for, kept 30 days
+  (`codes`); turns running from the phone (`runs`) and turns an open tab has not been told about (`phone`).
 - `archive.jsonl`: tasks done / dropped more than 14 days ago.
 - `hook.log`: one line for every SessionStart run, every session that starts / stops waiting, every scheduled run that withdraws offers.
 - `notify.log`: every push message sent.
-- `config.json`: `notify_cmd` and `script` (section 1). `routes.json`: per-repo channels (section 7).
+- `config.json`: `notify_cmd` and `script` (section 1), optional `claude_cmd` (the `claude` that runs turns from the phone) and
+  `lang` (`vi`: Telegram messages in Vietnamese; default English). `routes.json`: per-repo channels (section 7).
 - `away.json`: exists while away mode is on (section 4).
 A task `running` for more than 6 hours counts as stuck and is offered again. A task offered in another session within the last
 20 minutes is not offered again in a new session (`OFFER_QUIET_MIN`).
@@ -38,6 +40,8 @@ A task `running` for more than 6 hours counts as stuck and is offered again. A t
 - `Stop`, `PreToolUse` (AskUserQuestion) and `PermissionRequest` have a timeout of 4 h 2 min (`install.py AWAY_TIMEOUT`, one step
   above `reminder.py AWAY_WAIT_MIN`): in away mode they wait for the answer from Telegram. Otherwise they return at once.
 - Hooks never block a session: errors only go to `hook.log`.
+- A turn from the phone runs with `AGENT_REMINDER_PHONE=<its key in "runs">`: `track` then only relays its `PermissionRequest`, away mode
+  or not, one at a time. "Allow all, this turn" sets `allow_all` in that entry; it goes away with the entry when the turn ends.
 ## 4. Tracking waiting conversations
 | Event | Recorded as |
 |---|---|

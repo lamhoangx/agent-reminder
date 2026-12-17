@@ -13,12 +13,13 @@ User-facing output is in English; what the user and the agent write (due times, 
 English and Vietnamese.
 
 Commands: add | list | due | show | open | claim | done | snooze | cancel | release |
-          note | edit | hook | where | notify | waiting | track | away | answer
+          note | edit | hook | where | notify | waiting | track | away | answer | say | carry
 Install into Claude Code: install.sh setup at the repo root (install.py next to this file).
 """
 import argparse
 import contextlib
 import datetime as dt
+import difflib
 import fcntl
 import glob
 import html
@@ -26,11 +27,13 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
 import unicodedata
 import urllib.parse
+import uuid
 
 HOME = os.path.expanduser(os.environ.get("AGENT_REMINDER_HOME", "~/.claude-agent-reminder"))
 STORE = os.path.join(HOME, "tasks.json")
@@ -544,7 +547,8 @@ def close(a, status, ev):
                 e = w["sessions"].pop(sid)
                 save_json(WAITING, w)
                 hook_log("%s session=%s %s %s: %s" % (ev, sid[:8], code(tid), "stop reminding", (text or "")[:80]))
-                print("%s → stopped reminding this conversation (%s)." % (wait_label(e), e.get("repo") or "?"))
+                print(L("%s → stopped reminding this conversation (%s).", "%s → thôi nhắc conversation này (%s).")
+                      % (wait_label(e), e.get("repo") or "?"))
                 return
         t = find(data, a.id)
         asking = drop_task_waits(tid, ev, text)   # the task is settled: its question is moot
@@ -558,7 +562,7 @@ def close(a, status, ev):
         if status == "done":
             t["result"] = text
         log_event(t, ev, text)
-    print("%s → %s: %s" % (task_label(t, titled=True), status, t["title"]))
+    print("%s → %s: %s" % (task_label(t, titled=True), L(status, {"done": "xong", "cancelled": "bỏ"}[status]), t["title"]))
     if asking:
         print("Stopped reminding the conversations asking about this task: %s." % ", ".join(asking))
 
@@ -653,6 +657,7 @@ REMIND_GAP_MIN = 10
 PULL_AHEAD_MIN = 10
 PULL_FLOOR_MIN = 5
 WAITING_DROP_H = 48
+CODES_KEEP_D = 30    # a Telegram message this old can still be replied to (waiting.json "codes")
 ASK_WORDS = re.compile(  # phrases asking the user to decide, without a "?" (Vietnamese and English)
     r"(có muốn|muốn tôi|bạn (hãy |cứ )?(chọn|duyệt|xác nhận|đồng ý|quyết)|cần bạn (chọn|duyệt|xác nhận|quyết|trả lời)|"
     r"chờ bạn (chọn|duyệt|xác nhận|quyết|trả lời)|chọn (một|phương án|cách)|đồng ý không|làm tiếp không|"
@@ -683,6 +688,11 @@ def drop_old_waiting(w):
     w["sessions"] = {s: e for s, e in w["sessions"].items() if parse_ts(e["since"]) >= cutoff}
     if "relays" in w:
         w["relays"] = {s: e for s, e in w["relays"].items() if parse_ts(e["since"]) >= cutoff}
+    cutoff = now() - dt.timedelta(days=CODES_KEEP_D)
+    if "codes" in w:
+        w["codes"] = {n: e for n, e in w["codes"].items() if parse_ts(e["since"]) >= cutoff}
+    if "phone" in w:
+        w["phone"] = {s: ts for s, ts in w["phone"].items() if ts and parse_ts(ts[-1]["at"]) >= cutoff}
 
 
 # waiting.json "relays": sessions whose start listed other waiting conversations. "told" at session start;
@@ -928,8 +938,21 @@ def assign_wait_codes(items):
                 cur["code_id"] = take_id(data)
                 changed = True
             e["code_id"] = cur["code_id"]
+            changed = remember_code(w, cur["code_id"], cur) or changed
         if changed:
             save_json(WAITING, w)
+
+
+def remember_code(w, n, e):
+    """waiting.json "codes": the conversation a code stands for, kept after the wait is answered, so a reply to an
+    old message still finds it (`say`). True when it changed."""
+    rec = {k: e[k] for k in ("session", "cwd", "repo", "transcript", "title", "config", "kind", "text", "choices", "since")
+           if e.get(k)}
+    codes = w.setdefault("codes", {})
+    if codes.get(str(n)) == rec:
+        return False
+    codes[str(n)] = rec
+    return True
 
 
 def wait_code(e):
@@ -998,9 +1021,10 @@ def cmd_track(a):
         d = json.loads(sys.stdin.read() or "{}")
     except ValueError:
         return
-    if not attended():
-        return
     ev, sid = d.get("hook_event_name"), d.get("session_id") or session_id()
+    # A turn the user started from their phone (`carry`): only its permission requests matter here, `carry` does the rest.
+    if ev != "PermissionRequest" if PHONE_RUN else not attended():
+        return
     entry = remote = None
     relay = None   # Stop: "used" when this reply used up the session-start list; UserPromptSubmit: "drop" / "tell"
     prompt = (d.get("prompt") or "") if ev == "UserPromptSubmit" else ""
@@ -1039,11 +1063,17 @@ def cmd_track(a):
         if is_away() and inp.get("questions"):
             remote = {"input": inp, "answers": {}}
     elif ev == "PermissionRequest":   # fires before the permission dialog; only away mode answers it
-        if d.get("tool_name") == "AskUserQuestion" or not is_away():
+        if d.get("tool_name") == "AskUserQuestion" or not reachable():
             return
         inp = d.get("tool_input") or {}
         entry = {"kind": "permission", "text": ("%s: %s" % (d.get("tool_name"), tool_brief(inp)))[:200]}
         remote = {"tool": d.get("tool_name") or "?", "input": inp, "always": always_options(d.get("permission_suggestions"))}
+        if PHONE_RUN:
+            remote["phone"] = PHONE_RUN
+            if phone_turn_allows(sid, entry["text"]):
+                hook_log("track session=%s PermissionRequest allowed for the whole turn: %s" % (sid[:8], entry["text"][:80]))
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": ev, "decision": {"behavior": "allow"}}}))
+                return
     elif ev == "Notification" and d.get("notification_type") in ("permission_prompt", "elicitation_dialog"):
         # A choice box also sends "Claude needs your permission to use AskUserQuestion" a few seconds after it
         # opens (seen 14/12/2026): keep the wait PreToolUse recorded, with its question and options.
@@ -1058,7 +1088,7 @@ def cmd_track(a):
         cwd = d.get("cwd") or os.getcwd()
         entry.update(session=sid, cwd=cwd, repo=git_origin(cwd)["repo"] or os.path.basename(cwd),
                      transcript=d.get("transcript_path"), title=session_title(d.get("transcript_path")),
-                     since=now().isoformat(), reminded=[])
+                     since=now().isoformat(), reminded=[], config=os.environ.get("CLAUDE_CONFIG_DIR"))
         about = not remote and task_of(entry["text"])
         if about:
             entry["about_task"] = about
@@ -1068,7 +1098,11 @@ def cmd_track(a):
             # A new code below: a button on an older message must not answer it. pid: see remote_live.
             entry["remote"] = dict(remote, pid=os.getpid())
     with wait_store(write=True) as w:
-        if entry:
+        if not PHONE_RUN and phone_run_of(w, sid) and remote_live(w["sessions"].get(sid) or {}):
+            # A turn from the phone waits for Allow / Deny: the window of the same conversation being closed or typed in
+            # does not answer it (clearing it would deny the request).
+            hook_log("track session=%s %s left the phone turn's ask alone" % (sid[:8], ev))
+        elif entry:
             old = w["sessions"].get(sid) or {}
             about_old = entry.get("about_task") or entry.get("about_code")
             if old.get("code_id") and not about_old and not remote:   # still waiting, only the
@@ -1077,6 +1111,7 @@ def cmd_track(a):
             hook_log("track session=%s %s wait %s: %s" % (sid[:8], ev, entry["kind"], entry["text"][:80]))
         elif w["sessions"].pop(sid, None):
             hook_log("track session=%s %s clear" % (sid[:8], ev))
+        phone = phone_notice(w, sid) if relay == "tell" or (ev == "PostToolUse" and not entry) else None
         state = (w.get("relays") or {}).get(sid, {}).get("state")
         notice = relay == "tell" and state == "used"
         if relay == "used" and state == "told":
@@ -1084,10 +1119,10 @@ def cmd_track(a):
             hook_log("track session=%s Stop relay used" % sid[:8])
         elif notice or (relay == "drop" and state):
             del w["relays"][sid]
-    if notice:   # nothing else printed on this UserPromptSubmit (scheduled run / run tab are "drop")
-        hook_log("track session=%s UserPromptSubmit relay notice" % sid[:8])
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": RELAY_USED}},
-                         ensure_ascii=False))
+    if notice or phone:   # nothing else printed on this UserPromptSubmit (scheduled run / run tab are "drop")
+        hook_log("track session=%s %s %s" % (sid[:8], ev, " + ".join(["relay notice"] * notice + ["phone notice"] * bool(phone))))
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": ev, "additionalContext": "\n".join(
+            ([RELAY_USED] if notice else []) + ([phone] if phone else []))}}, ensure_ascii=False))
     if remote:
         ask_remote(sid, entry)
 
@@ -1133,6 +1168,13 @@ def load_config():
         if isinstance(data, dict):
             return data
     return {}
+LANG = load_config().get("lang") or "en"   # config.json "lang": "vi": what reaches the phone is in Vietnamese
+
+
+def L(en, vi):
+    return vi if LANG == "vi" else en
+
+
 NOTIFY_CMD = os.path.expanduser(os.environ.get("AGENT_REMINDER_NOTIFY_CMD") or load_config().get("notify_cmd") or "")
 # Per-repo channel (e.g. the repo's own bot):
 # [{"name": "repo-x", "cwd": "/abs/repo", "cmd": ["/usr/bin/python3", "/abs/repo/bin/remind.py"], "waits": true}].
@@ -1167,7 +1209,7 @@ def route_of(cwd, routes, waits=False):
 
 def late_words(t, ref):
     late = ref - parse_ts(t["due"])
-    return "Late " + span_words(late) if late >= dt.timedelta(minutes=1) else "Just due"
+    return L("Late ", "Trễ ") + span_words(late) if late >= dt.timedelta(minutes=1) else L("Just due", "Vừa tới giờ")
 
 
 def needs_notify(t, ref):
@@ -1185,9 +1227,17 @@ def span_words(delta):
     mins = int(abs(delta.total_seconds()) // 60)
     d, rem = divmod(mins, 1440)
     h, m = divmod(rem, 60)
-    plural = lambda n, unit: "%d %s%s" % (n, unit, "" if n == 1 else "s")
-    parts = ([plural(d, "day")] if d else []) + ([plural(h, "hour")] if h else []) + ([plural(m, "minute")] if m and not d else [])
-    return " ".join(parts) or "under 1 minute"
+    count = lambda n, en, vi: L("%d %s%s" % (n, en, "" if n == 1 else "s"), "%d %s" % (n, vi))
+    parts = ([count(d, "day", "ngày")] if d else []) + ([count(h, "hour", "giờ")] if h else []) + \
+        ([count(m, "minute", "phút")] if m and not d else [])
+    return " ".join(parts) or L("under 1 minute", "chưa tới 1 phút")
+
+
+def tg_when(ts, ref):
+    s = when(ts, ref)
+    for en, vi in (("today", "hôm nay"), ("tomorrow", "ngày mai"), ("yesterday", "hôm qua")):
+        s = s.replace(en, L(en, vi))
+    return s
 
 
 def tg_message(waits, tasks, ref):
@@ -1196,46 +1246,53 @@ def tg_message(waits, tasks, ref):
     a 👉 action line at the end of each part."""
     out = []
     if waits:
-        out.append("⏳ <b>Conversations waiting for your answer</b> (%d)" % len(waits))
+        out.append("⏳ <b>%s</b> (%d)" % (L("Conversations waiting for your answer", "Conversation đang chờ bạn trả lời"), len(waits)))
         for e in waits[:8]:
-            kind = "asking permission to run a command" if e.get("kind") == "permission" else "asking you a question"
+            kind = L("asking permission to run a command", "xin quyền chạy lệnh") if e.get("kind") == "permission" else \
+                L("asking you a question", "đang hỏi bạn")
             c = wait_code(e) or "AR?"   # AR? only in notify --dry-run (no codes issued)
             out += ["",
                     "💬 <b>%s (%s)</b>" % (c, tg(conv_name(e))),
                     "• <code>%s</code> · %s" % (tg(e.get("repo") or "?"), kind),
-                    "• Waiting %s · reminder %d/%d" % (span_words(ref - parse_ts(e["since"])),
-                                                       len(e.get("reminded") or []) + 1, len(REMIND_AFTER_MIN)),
+                    L("• Waiting %s · reminder %d/%d", "• Đã chờ %s · nhắc lần %d/%d") % (
+                        span_words(ref - parse_ts(e["since"])), len(e.get("reminded") or []) + 1, len(REMIND_AFTER_MIN)),
                     wait_quote(e),
-                    "• Task %s finished: tap /done_%s" % (c, c) if e.get("about_task") else "• Stop reminding: tap /done_%s" % c]
+                    L("• Task %s finished: tap /done_%s", "• Việc %s đã xong: bấm /done_%s") % (c, c) if e.get("about_task")
+                    else L("• Stop reminding: tap /done_%s", "• Thôi nhắc: bấm /done_%s") % c]
         if len(waits) > 8:
-            out += ["", "<i>… and %d more conversation(s).</i>" % (len(waits) - 8)]
-        out += ["", "👉 Answering in that conversation stops the reminders."]
+            out += ["", L("<i>… and %d more conversation(s).</i>", "<i>… và %d conversation nữa.</i>") % (len(waits) - 8)]
+        out += ["", L("👉 Reply to this message: Claude goes on with your answer.",
+                      "👉 Reply tin này: Claude làm tiếp với câu trả lời của bạn.") if len(waits) == 1 else
+                L("👉 Reply starting with the code (<code>%s your answer</code>): Claude goes on with it.",
+                  "👉 Reply, ghi mã ở đầu (<code>%s câu trả lời</code>): Claude làm tiếp.") % (wait_code(waits[0]) or "AR?")]
     if tasks:
         if out:
             out += ["", ""]
-        out.append("⏰ <b>Follow-up tasks due</b> (%d)" % len(tasks))
+        out.append("⏰ <b>%s</b> (%d)" % (L("Follow-up tasks due", "Việc hẹn đã tới giờ"), len(tasks)))
         for t in tasks[:8]:
             o = t.get("origin") or {}
             out += ["",
                     "<b>%s · %s</b>" % (tg(task_label(t, titled=True)), tg(t["title"])),
-                    "• <code>%s</code> · due %s" % (tg(o.get("repo") or os.path.basename(o.get("cwd") or "") or "?"),
-                                                    when(t["due"], ref)),
+                    L("• <code>%s</code> · due %s", "• <code>%s</code> · hẹn %s") % (
+                        tg(o.get("repo") or os.path.basename(o.get("cwd") or "") or "?"), tg_when(t["due"], ref)),
                     "• %s" % late_words(t, ref),
-                    "• Finished: tap /done_%s" % code(t["id"])]
+                    L("• Finished: tap /done_%s", "• Đã xong: bấm /done_%s") % code(t["id"])]
         if len(tasks) > 8:
-            out += ["", "<i>… and %d more task(s).</i>" % (len(tasks) - 8)]
-        out += ["", "👉 Open a Claude Code conversation to approve <b>Run / Snooze / Drop</b>, "
-                    "or report it done from anywhere by code: <code>/done AR…</code> here, "
-                    "or \"AR… done\" in any conversation."]
+            out += ["", L("<i>… and %d more task(s).</i>", "<i>… và %d việc nữa.</i>") % (len(tasks) - 8)]
+        out += ["", L("👉 Open a Claude Code conversation to approve <b>Run / Snooze / Drop</b>, "
+                      "or reply here with what to do. Report it done from anywhere by code: <code>/done AR…</code> here, "
+                      "or \"AR… done\" in any conversation.",
+                      "👉 Reply tin này để bảo Claude làm (nhiều việc thì ghi mã ở đầu), hoặc mở Claude Code để duyệt "
+                      "<b>Run / Snooze / Drop</b>. Xong rồi thì gõ <code>/done AR…</code> ở đây.")]
     return "\n".join(out)
 
 
 def wait_quote(e):
     """The question in a blockquote; a choice box gets one per question, its options numbered below it."""
     if not e.get("choices"):
-        return "<blockquote>%s</blockquote>" % tg(e.get("text") or "(question unknown)")
+        return "<blockquote>%s</blockquote>" % tg(e.get("text") or L("(question unknown)", "(không rõ câu hỏi)"))
     return "\n".join("<blockquote>%s</blockquote>" % "\n".join(
-        [tg(c.get("q") or "(question)") + (" <i>(pick one or more)</i>" if c.get("multi") else "")]
+        [tg(c.get("q") or "(question)") + (L(" <i>(pick one or more)</i>", " <i>(chọn một hoặc nhiều)</i>") if c.get("multi") else "")]
         + ["%d. %s" % (i, tg(o)) for i, o in enumerate(c.get("options") or [], 1)]) for c in e["choices"])
 
 
@@ -1391,6 +1448,14 @@ def is_away():
     return os.path.exists(AWAY)
 
 
+PHONE_RUN = os.environ.get("AGENT_REMINDER_PHONE")   # set by `carry` for the claude it runs: its key in waiting.json "runs"
+
+
+def reachable():
+    """The user answers on Telegram now: away mode, or this very turn was started from there."""
+    return PHONE_RUN or is_away()
+
+
 def remote_live(e):
     """An away-mode ask whose hook is still waiting. Esc in the session kills the hook before it can clean up
     (seen 14/12/2026), so the wait keeps its `remote` part: without this check a tap afterwards was taken as an
@@ -1413,6 +1478,55 @@ def tool_brief(inp):
         if inp.get(k):
             return str(inp[k])
     return json.dumps(inp, ensure_ascii=False)
+
+
+CHANGE_MAX = 2000   # a command or a change shown in a permission message, in characters (Telegram: 4096 in all)
+LONG_LINE = 160
+
+
+def edit_rows(old, new):
+    """What an edit changes, as diff lines. A long line changed in one place (prose) is cut to that place."""
+    rows = [r for r in difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=1)][2:]
+    rows = ["…" if r.startswith("@@") else "%s %s" % (r[0], r[1:]) for r in rows][1:]
+    for i in range(len(rows) - 1):
+        a, b = rows[i], rows[i + 1]
+        if a[0] == "-" and b[0] == "+" and max(len(a), len(b)) > LONG_LINE:
+            x, y = a[2:], b[2:]
+            p = len(os.path.commonprefix([x, y]))
+            q = len(os.path.commonprefix([x[p:][::-1], y[p:][::-1]]))
+            cut, end = max(0, p - 40), max(0, q - 40)
+            rows[i], rows[i + 1] = ("%s %s%s%s" % (sign, "…" if cut else "", s[cut:len(s) - end], "…" if end else "")
+                                    for sign, s in (("-", x), ("+", y)))
+    return rows or ["- " + old, "+ " + new]
+
+
+def asked_for(tool, inp, cwd=None):
+    """Lines of a permission message saying what would run or change. For a file edit the change itself: with only the
+    path the user allowed one without seeing it (17/12/2026)."""
+    path = str(inp.get("file_path") or inp.get("notebook_path") or "")
+    if tool == "Write":
+        note = L("overwrites the whole file", "ghi đè cả file") if os.path.exists(path) else L("new file", "file mới")
+        rows = ["+ " + x for x in str(inp.get("content") or "").splitlines()]
+    elif tool == "NotebookEdit":
+        note, rows = str(inp.get("edit_mode") or "replace"), ["+ " + x for x in str(inp.get("new_source") or "").splitlines()]
+    elif tool in ("Edit", "MultiEdit"):
+        note = L("every match", "mọi chỗ khớp") if inp.get("replace_all") else ""
+        rows = []
+        for x in inp.get("edits") or [inp]:
+            rows += (["…"] if rows else []) + edit_rows(str(x.get("old_string") or ""), str(x.get("new_string") or ""))
+    else:
+        note, rows = None, [tool_brief(inp)]
+    body = whole = "\n".join(rows)
+    while len(tg(body)) > CHANGE_MAX:
+        body = body[:int(len(body) * 0.95)]
+    out = []
+    if note is not None:
+        short = path[len(cwd) + 1:] if cwd and path.startswith(cwd + os.sep) else path
+        out.append("• <code>%s</code>%s" % (tg(short), " · " + note if note else ""))
+    out.append(('<pre><code class="language-diff">%s</code></pre>' if note is not None else "<pre>%s</pre>") % tg(body))
+    if len(body) < len(whole):
+        out.append(L("⚠️ %d more characters are not shown.", "⚠️ Còn %d ký tự chưa hiện.") % (len(whole) - len(body)))
+    return out
 
 
 def always_options(suggestions):
@@ -1443,35 +1557,45 @@ def remote_messages(e):
     head = lambda tag, icon: "%s <b>%s (%s)</b>\n• <code>%s</code>" % (icon, tag, tg(conv_name(e)), tg(e.get("repo") or "?"))
     if r.get("reply"):
         tail = r.get("message") or ""
-        text = "\n".join([head(c, "💬") + " · asks you",
+        text = "\n".join([head(c, "💬") + L(" · asks you", " · hỏi bạn"),
                           "<blockquote expandable>%s%s</blockquote>" % ("… " if len(tail) >= REPLY_TAIL else "", tg(tail)),
                           "❓ <b>%s</b>" % tg(e.get("text")),
-                          "👉 Reply to this message with your answer: Claude gets it as if you typed it. Or tap Yes / No."])
-        return [(text, [[{"text": "✅ Yes", "callback_data": "ar:%s:yes" % c},
-                         {"text": "⛔ No", "callback_data": "ar:%s:no" % c}]])]
+                          L("👉 Reply to this message with your answer: Claude gets it as if you typed it. Or tap Yes / No.",
+                            "👉 Reply tin này để trả lời: Claude nhận như bạn gõ. Hoặc bấm Có / Không.")])
+        return [(text, [[{"text": L("✅ Yes", "✅ Có"), "callback_data": "ar:%s:yes" % c},
+                         {"text": L("⛔ No", "⛔ Không"), "callback_data": "ar:%s:no" % c}]])]
     if e["kind"] == "permission":
         inp = r["input"]
-        text = "\n".join([head(c, "🔐") + " · wants to use <b>%s</b>" % tg(r["tool"])] +
+        text = "\n".join([head(c, "🔐") + L(" · wants to use <b>%s</b>", " · xin dùng <b>%s</b>") % tg(r["tool"])] +
                          (["• %s" % tg(inp["description"])] if inp.get("description") else []) +
-                         ["<pre>%s</pre>" % tg(tool_brief(inp)[:1500])] +
-                         (["• ♾ Always allow also allows from now on: %s" % tg(always_words(r["always"]))] if r.get("always") else []) +
-                         ["👉 Allow or Deny, or reply to this message with what to do instead "
-                          "(that denies it and passes your words on)."])
-        buttons = [[{"text": "✅ Allow", "callback_data": "ar:%s:allow" % c},
-                    {"text": "⛔ Deny", "callback_data": "ar:%s:deny" % c}]]
+                         asked_for(r["tool"], inp, e.get("cwd")) +
+                         ([L("• ✅✅ Allow all: everything else in this turn runs without asking, deleting, pushing and sending "
+                             "included, until Claude has replied.",
+                             "• ✅✅ Cho phép hết: các lệnh còn lại của lượt này chạy luôn không hỏi, kể cả xoá, push, gửi tin, "
+                             "tới khi Claude trả lời xong.")] if r.get("phone") else []) +
+                         ([L("• ♾ Always allow also allows from now on: %s", "• ♾ Luôn cho phép: từ giờ cho luôn %s")
+                           % tg(always_words(r["always"]))] if r.get("always") else []) +
+                         [L("👉 Allow or Deny, or reply to this message with what to do instead "
+                            "(that denies it and passes your words on).",
+                            "👉 Bấm Cho phép hay Từ chối, hoặc reply cách làm khác (tức là từ chối, kèm lời của bạn).")])
+        buttons = [[{"text": L("✅ Allow", "✅ Cho phép"), "callback_data": "ar:%s:allow" % c},
+                    {"text": L("⛔ Deny", "⛔ Từ chối"), "callback_data": "ar:%s:deny" % c}]]
+        if r.get("phone"):
+            buttons.append([{"text": L("✅✅ Allow all, this turn", "✅✅ Cho phép hết lượt này"), "callback_data": "ar:%s:all" % c}])
         if r.get("always"):
-            buttons.append([{"text": "♾ Always allow", "callback_data": "ar:%s:always" % c}])
+            buttons.append([{"text": L("♾ Always allow", "♾ Luôn cho phép"), "callback_data": "ar:%s:always" % c}])
         return [(text, buttons)]
     qs, out = r["input"]["questions"], []
     for i, q in enumerate(qs):
         tag = c if len(qs) == 1 else "%s.%d" % (c, i + 1)
         opts = q.get("options") or []
-        lines = [head(tag, "❓") + " · asks you" + (" (question %d of %d)" % (i + 1, len(qs)) if len(qs) > 1 else ""),
+        lines = [head(tag, "❓") + L(" · asks you", " · hỏi bạn") +
+                 (L(" (question %d of %d)", " (câu %d/%d)") % (i + 1, len(qs)) if len(qs) > 1 else ""),
                  "", "<b>%s</b>" % tg(q.get("question"))]
         lines += ["%d. <b>%s</b>%s" % (j + 1, tg(o.get("label")), " — " + tg(o["description"]) if o.get("description") else "")
                   for j, o in enumerate(opts)]
-        lines += ["", "👉 Tap an answer, or reply to this message with your own%s." % (
-            " (several: their numbers, e.g. 1,3)" if q.get("multiSelect") else "")]
+        lines += ["", L("👉 Tap an answer, or reply to this message with your own%s.", "👉 Bấm một lựa chọn, hoặc reply câu trả lời của bạn%s.") % (
+            L(" (several: their numbers, e.g. 1,3)", " (chọn nhiều: ghi số, ví dụ 1,3)") if q.get("multiSelect") else "")]
         out.append(("\n".join(lines), [[{"text": ("%d. %s" % (j + 1, o.get("label")))[:60],
                                           "callback_data": "ar:%s:%d" % (tag, j + 1)}] for j, o in enumerate(opts)]))
     return out
@@ -1495,7 +1619,7 @@ def remote_decision(e):
 
 def wait_answer(sid, n):
     end = time.monotonic() + AWAY_WAIT_MIN * 60
-    while time.monotonic() < end and is_away():
+    while time.monotonic() < end and reachable():
         with wait_store() as w:
             e = w["sessions"].get(sid)
         if not e or e.get("code_id") != n or not e.get("remote"):
@@ -1521,8 +1645,8 @@ def ask_remote(sid, entry):
     with wait_store(write=True) as w:
         e = w["sessions"].get(sid)
         if e and e.get("code_id") == n:
-            if decision:
-                del w["sessions"][sid]   # answered: the conversation goes on
+            if decision or PHONE_RUN:
+                del w["sessions"][sid]   # answered: the conversation goes on (a phone run goes on without it, denied)
             else:
                 e.pop("remote", None)    # the terminal asks now: an ordinary wait from here on
     hook_log("away session=%s %s %s" % (sid[:8], code(n) if n else "-", "answered on Telegram" if decision else "left to the terminal"))
@@ -1542,24 +1666,29 @@ def cmd_answer(a):
         r = remote_live(e) and e["remote"]
         here = wait_label(dict(e, code_id=n)) if e else code(n)
         if not r:
-            die("%s is not waiting for an answer from Telegram (already answered, timed out or closed): "
-                "answer it in its terminal" % here, status=3)
+            die(L("%s is not waiting for an answer from Telegram (already answered, timed out or closed): "
+                  "answer it in its terminal", "%s không còn chờ trả lời (đã trả lời, quá giờ hoặc đã đóng)") % here, status=3)
         if r.get("reply"):
-            said = text or {"yes": "Yes.", "no": "No."}.get(a.pick or "")
+            said = text or {"yes": L("Yes.", "Có."), "no": L("No.", "Không.")}.get(a.pick or "")
             if not said:
                 die("%s takes a text reply, or yes / no" % here)
             r["answer"] = said
         elif e["kind"] == "permission":
             if text:
                 r["answer"], said = {"behavior": "deny", "message": "The user answered from Telegram instead of "
-                                                                    "allowing this: " + text}, "denied, your reply passed on"
+                                                                    "allowing this: " + text}, \
+                    L("denied, your reply passed on", "đã từ chối, lời của bạn đã chuyển cho Claude")
             elif a.pick in ("allow", "deny"):
                 r["answer"] = {"behavior": "allow"} if a.pick == "allow" else \
                     {"behavior": "deny", "message": "The user denied this from Telegram."}
-                said = {"allow": "allowed", "deny": "denied"}[a.pick]
+                said = {"allow": L("allowed", "đã cho phép"), "deny": L("denied", "đã từ chối")}[a.pick]
+            elif a.pick == "all" and (w.get("runs") or {}).get(r.get("phone")):
+                w["runs"][r["phone"]]["allow_all"] = True   # read by phone_turn_allows at the turn's next requests
+                r["answer"] = {"behavior": "allow"}
+                said = L("allowed, and everything else in this turn", "đã cho phép, các lệnh còn lại của lượt này chạy luôn")
             elif a.pick == "always" and r.get("always"):
                 r["answer"] = {"behavior": "allow", "updatedPermissions": r["always"]}
-                said = "allowed, and from now on: " + always_words(r["always"])
+                said = L("allowed, and from now on: ", "đã cho phép, và từ giờ cho luôn: ") + always_words(r["always"])
             else:
                 die("%s asks for permission: allow%s or deny, or a text reply" % (here, ", always" if r.get("always") else ""))
         else:
@@ -1579,7 +1708,7 @@ def cmd_answer(a):
                 die("empty answer")
             r.setdefault("answers", {})[str(qi)] = said
             left = sum(str(i) not in r["answers"] for i in range(len(qs)))
-            said += " · %d more question(s) to answer" % left if left else ""
+            said += L(" · %d more question(s) to answer", " · còn %d câu nữa") % left if left else ""
         hook_log("answer %s session=%s: %s" % (a.target.upper(), sid[:8], said[:80]))
     print("%s (%s): %s" % (a.target.strip().upper().lstrip("#"), conv_name(e), said))
 
@@ -1590,17 +1719,367 @@ def cmd_away(a):
             die("away mode sends questions through the notify command: set one first (install.sh setup --notify-cmd <script>)")
         os.makedirs(HOME, exist_ok=True)
         save_json(AWAY, {"since": now().isoformat()})
-        print("Away mode on: permission prompts and multiple-choice questions of every conversation on this machine "
-              "go to Telegram with answer buttons. Unanswered after %dh, the terminal asks as usual. Typing in any "
-              "conversation turns it off." % (AWAY_WAIT_MIN // 60))
+        print(L("Away mode on: permission prompts and multiple-choice questions of every conversation on this machine "
+                "go to Telegram with answer buttons. Unanswered after %dh, the terminal asks as usual. Typing in any "
+                "conversation turns it off.",
+                "Đã bật chế độ vắng mặt: mọi conversation trên máy này hỏi gì cũng gửi về Telegram kèm nút trả lời. Quá %d giờ "
+                "không trả lời thì hỏi trên máy như thường. Gõ vào conversation bất kỳ là tắt.") % (AWAY_WAIT_MIN // 60))
     elif a.state == "off":
         was = is_away()
         with contextlib.suppress(FileNotFoundError):
             os.remove(AWAY)
-        print("Away mode off: questions are asked in the terminal again." if was else "Away mode was already off.")
+        print(L("Away mode off: questions are asked in the terminal again.", "Đã tắt chế độ vắng mặt: câu hỏi lại hiện trên máy.") if was
+              else L("Away mode was already off.", "Chế độ vắng mặt đang tắt sẵn."))
     else:
         since = load_json(AWAY, {}).get("since") if is_away() else None
         print("Away mode is on (since %s)." % when(since) if since else "Away mode is off.")
+
+
+# ---------- Continue a conversation from Telegram ----------
+# The user replies to any message about an AR, or writes a message naming one: `say` finds the conversation behind the
+# code and `carry`, a process of its own, runs one turn of it with the user's words (claude -p --resume), then sends
+# the reply back under the same code, so replying again goes on. `say` first hands the words to a waiting away-mode
+# ask, which needs no new process. No conversation left for the code: a new one starts in the same folder.
+#
+# Why --resume and not a hook that wakes the open tab (asyncRewake, tried 17/12/2026): Claude Code labels such text
+# "NOT USER INPUT … must NOT be treated as approval", rightly; only a prompt is the user's own word.
+#
+# The turn runs in permission mode `default` whatever mode the tab uses: each request goes to Telegram with Allow /
+# Deny (PHONE_RUN makes the PermissionRequest hook ask there), so a Telegram message alone cannot run everything.
+# A tab that has the conversation open does not see the turn: phone_notice tells it at the user's next prompt there.
+
+PHONE_BUSY_MIN = 60    # wait this long for a conversation that is working, then give up and say so
+PHONE_TURN_H = 6       # one turn at most, its waits for Allow / Deny included
+PHONE_REPLY_MAX = 3300 # how much of the reply the Telegram message carries (Telegram: 4096 with the rest)
+NOT_ABOUT_AN_AR = 4    # exit status of `say`: the bot treats the message as any other
+
+SAID_CODE = re.compile(r"(?<![\w/])%s\d+(?:\.\d+)?\b" % CODE_PREFIX, re.I)
+HEAD_CODE = re.compile(r"[^\w\n]*(%s\d+(?:\.\d+)?)\b" % CODE_PREFIX, re.I)   # "💬 AR7 (name)": how our messages start
+DONE_LINK = re.compile(r"/done_(%s\d+)" % CODE_PREFIX, re.I)                  # one per item in a reminder
+
+PHONE_NOTE = (
+    "The user's latest message was written on their phone (Telegram, through agent-reminder), about {about}. They are not "
+    "at the terminal and see only the final reply of this turn, as a Telegram message: keep it short, and put the result "
+    "or the question they need in it. To ask them something, end the reply with the question: the answer comes as their "
+    "next message. Permission requests reach their phone with Allow / Deny buttons. Finish the work inside this turn: the "
+    "process ends with the reply, so nothing may be left running in the background. Write the reply in {lang}.")
+TASK_NOTE = (
+    " {code} is a follow-up task (details in the message). If the user wants it run: `/usr/bin/python3 {script} claim "
+    "{code}`, do it, then `/usr/bin/python3 {script} done {code} --result \"<result>\"`. To postpone or drop it: `snooze` / "
+    "`cancel`.")
+
+
+def said_target(text, replied):
+    """The code the user's words are for, or None. The message replied to decides; a reminder that lists several
+    conversations, or no reply at all, needs the code in the words themselves. Two candidates: ask, never guess."""
+    uniq = lambda codes: list(dict.fromkeys(c.upper() for c in codes))
+    own, head = uniq(SAID_CODE.findall(text)), HEAD_CODE.match(replied)
+    shown = uniq(DONE_LINK.findall(replied)) or ([head.group(1).upper()] if head else [])
+    if len(shown) == 1:
+        return shown[0]
+    if shown:
+        own = [c for c in own if c in shown]
+    if len(own) == 1:
+        return own[0]
+    if shown or own:
+        die(L("which one: %s? Write the code first, e.g. \"%s <your answer>\", one per message",
+              "chưa rõ bạn nói mã nào: %s. Ghi mã ở đầu câu, ví dụ \"%s câu trả lời\", mỗi tin một mã") % (
+            ", ".join(shown or own), (shown or own)[0]))
+    return None
+
+
+def conversation_of(n):
+    """(conversation, task) behind code n: the conversation waiting under it now, else the one it was issued for, else
+    the one that recorded the task. (None, None): an unknown code."""
+    with store() as data:
+        t = next((x for x in data["tasks"] if x["id"] == n), None)
+        w = load_json(WAITING, {"sessions": {}})
+    t = t or next((x for x in archived() if x.get("id") == n), None)
+    sid = waiting_by_code(w, n) or next((s for s, e in w["sessions"].items() if e.get("about_task") == n), None)
+    e = w["sessions"].get(sid) or (w.get("codes") or {}).get(str(n))
+    if not e and t:
+        o = t.get("origin") or {}
+        e = {k: o[k] for k in ("session", "cwd", "repo", "transcript", "title") if o.get(k)}
+    if not e:
+        return None, t
+    if not os.path.exists(e.get("transcript") or ""):
+        e["transcript"] = transcript_of(e.get("session"))
+    return dict(e, title=session_title(e["transcript"]) or e.get("title") or (t or {}).get("title"),
+                repo=e.get("repo") or os.path.basename(e.get("cwd") or "")), t
+
+
+def live_process(sid):
+    """Claude Code's own record of the process that has this conversation open (<config dir>/sessions/<pid>.json:
+    status busy / idle, startedAt in ms), plus its config dir as `base`. None: not open, or no such records. A claude -p
+    (entrypoint sdk-…) is skipped: a turn from the phone is one, and it is no window the user has open."""
+    for base in config_dirs() if sid else ():
+        for f in glob.glob(os.path.join(glob.escape(base), "sessions", "*.json")):
+            with contextlib.suppress(OSError, ValueError, KeyError, AttributeError):
+                d = load_json(f, {})
+                if d.get("sessionId") == sid and not str(d.get("entrypoint")).startswith("sdk"):
+                    os.kill(d["pid"], 0)
+                    return dict(d, base=base)
+    return None
+
+
+def working(sid):
+    """The conversation is in the middle of a turn. A choice box or a permission dialog left open is not: that turn
+    waits for the very answer the user is sending."""
+    if (live_process(sid) or {}).get("status") != "busy":
+        return False
+    with wait_store() as w:
+        e = w["sessions"].get(sid) or {}
+    return not (e.get("choices") or e.get("kind") == "permission")
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def phone_run_of(w, sid):
+    """The `carry` running a turn of this conversation now (waiting.json "runs"), or None."""
+    r = (w.get("runs") or {}).get(sid)
+    return r if r and alive(r["pid"]) else None
+
+
+def start_dir(e):
+    """The folder the conversation was started in: `claude --resume` looks for the transcript under it, and the hooks
+    may have recorded a folder the session moved to later."""
+    slug = os.path.basename(os.path.dirname(e["transcript"]))
+    with open(e["transcript"], encoding="utf-8", errors="ignore") as f:
+        for ln in f:
+            if '"cwd"' in ln:
+                with contextlib.suppress(ValueError):
+                    cwd = json.loads(ln).get("cwd")
+                    if cwd and re.sub(r"[^A-Za-z0-9]", "-", cwd) == slug:
+                        return cwd
+    return e.get("cwd")
+
+
+def claude_cmd():
+    """config.json `claude_cmd`, `claude` on PATH, or the one inside the newest VS Code extension."""
+    ext = glob.glob(os.path.expanduser("~/.vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude"))
+    ext.sort(key=lambda p: [int(x) for x in re.findall(r"\d+", p.split("claude-code-")[1].split("/")[0])])
+    return load_config().get("claude_cmd") or shutil.which("claude") or (ext[-1] if ext else None)
+
+
+def claude_env(config, key):
+    """The environment of a fresh claude: nothing of a session this was started from, only how to log in."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "AGENT_REMINDER_FORCE"))
+           or k.startswith(("CLAUDE_CODE_USE_", "CLAUDE_CODE_OAUTH_TOKEN"))}
+    if config and os.path.realpath(config) != os.path.realpath(os.path.expanduser("~/.claude")):
+        env["CLAUDE_CONFIG_DIR"] = config
+    return dict(env, AGENT_REMINDER_PHONE=key)
+
+
+def asked_line(e):
+    """The question a reply answers. A turn cut off at an open dialog loses that dialog when resumed, and the user may
+    be answering an older message, so the words alone ("2", "yes") could not be understood."""
+    if e.get("choices"):
+        return " | ".join("%s (%s)" % (c.get("q"), ", ".join("%d. %s" % (i, o) for i, o in enumerate(c.get("options") or [], 1)))
+                          for c in e["choices"])
+    return e.get("text") or ""
+
+
+def phone_prompt(said, n, e, t, fresh):
+    asked, notes = asked_line(e), []
+    if asked:
+        notes.append("In reply to %s %s: %s" % ("a permission request, not carried out," if e.get("kind") == "permission"
+                                                else "the question", code(n), asked))
+    if fresh:
+        notes.append("The earlier conversation about this%s can no longer be opened; this is a new one in its folder."
+                     % (" (%s)" % e["title"] if e.get("title") else ""))
+    if t:
+        notes.append("Follow-up task:\n" + detail(t))
+    return said + ("\n\n(%s)" % "\n".join(notes) if notes else "")
+
+
+def md_html(s):
+    """Claude's Markdown as Telegram HTML: code, bold, headings, links. Anything else stays as written."""
+    out = []
+    for i, part in enumerate(re.split(r"```[^\n]*\n?", s)):
+        part = tg(part)
+        if i % 2:
+            out.append("<pre>%s</pre>\n" % part.rstrip())
+            continue
+        part = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", part)
+        part = re.sub(r"\*\*([^*\n]+)\*\*", r"<b>\1</b>", part)
+        part = re.sub(r"^#{1,6} +(.+)$", r"<b>\1</b>", part, flags=re.M)
+        out.append(re.sub(r"\[([^\]\n]+)\]\((https?://[^)\s\"]+)\)", r'<a href="\2">\1</a>', part))
+    return "".join(out).strip()
+
+
+def phone_turn_allows(sid, what):
+    """PermissionRequest hook of a phone turn: True when the user allowed everything for this turn. Otherwise takes the
+    session's one place for an ask, after the one before it (requests made in parallel would replace each other)."""
+    while True:
+        with wait_store(write=True) as w:
+            run = (w.get("runs") or {}).get(PHONE_RUN) or {}
+            if run.get("allow_all"):
+                run.setdefault("allowed", []).append(what[:100])
+                return True
+            if not remote_live(w["sessions"].get(sid) or {}):
+                w["sessions"][sid] = {"session": sid, "kind": "permission", "text": what, "since": now().isoformat(),
+                                      "remote": {"pid": os.getpid()}}
+                return False
+        time.sleep(AWAY_POLL_S)
+
+
+def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=()):
+    """The turn's result on Telegram. It starts with the code, so a reply to it goes on (HEAD_CODE). `tab`: the
+    live_process that has the conversation open. It shows what it has in memory: Claude Desktop reads the transcript
+    again on ⌘R, not when switching back to the conversation (seen 17/12/2026)."""
+    out = ["%s <b>%s (%s)</b>" % ("💬" if ok else "⚠️", code(n), tg(conv_name(e))),
+           "• <code>%s</code> · %s" % (tg(e.get("repo") or "?"), L("went on with your message", "đã làm tiếp theo lời bạn") if ok
+                                           else L("could not go on", "không làm tiếp được")), "",
+           md_html(body[:PHONE_REPLY_MAX]) + (L("\n… <i>(the rest is in the conversation)</i>", "\n… <i>(phần còn lại nằm trong conversation)</i>")
+                                              if len(body) > PHONE_REPLY_MAX else "")]
+    if unasked:
+        out += ["", L("✅✅ Ran without asking (%d): ", "✅✅ Đã chạy không hỏi (%d): ") % len(unasked)
+                + "; ".join("<code>%s</code>" % tg(x) for x in unasked[:4]) + ("; …" if len(unasked) > 4 else "")]
+    out += [L("⛔ Not allowed: <code>%s</code>", "⛔ Không được phép: <code>%s</code>") % tg(("%s: %s" % (d.get("tool_name"), tool_brief(d.get("tool_input") or {})))[:150])
+            for d in denied[:3]]
+    out += ["", L("👉 Reply to this message to go on.", "👉 Reply tin này để làm tiếp.")]
+    if ok and tab:
+        out.append(L("🖥 To see this turn on the computer: %s.", "🖥 Xem lượt này trên máy: %s.") % (
+            L("press ⌘R in the Claude app", "bấm ⌘R trong app Claude") if tab.get("entrypoint") == "claude-desktop"
+            else L("close the conversation and open it again", "đóng conversation rồi mở lại")))
+    return "\n".join(out)
+
+
+def cmd_say(a):
+    """Run by the Telegram bot for every message of the user that shows an AR code. Returns at once: the result comes
+    as a message of its own."""
+    said = a.text.strip()
+    target = said_target(said, a.replied)
+    if not target or not said:
+        sys.exit(NOT_ABOUT_AN_AR)
+    n = int(TARGET.fullmatch(target).group(1))
+    with wait_store() as w:
+        e = w["sessions"].get(waiting_by_code(w, n)) or {}
+    if remote_live(e):
+        return cmd_answer(argparse.Namespace(target=target, text=said, pick=None))
+    e, t = conversation_of(n)
+    if not e:
+        die(L("%s: no conversation is known for this code", "%s: không tìm thấy conversation của mã này") % code(n), status=3)
+    if not NOTIFY_CMD:
+        die("no notify command to send the result with: install.sh setup --notify-cmd <script>")
+    p = subprocess.Popen([sys.executable, SCRIPT, "carry", code(n)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)   # outlives a restart of the bot
+    p.stdin.write(said.encode())
+    p.stdin.close()
+    with wait_store() as w:
+        queued = bool(phone_run_of(w, e.get("session")))
+    print("%s (%s): %s" % (code(n), conv_name(dict(e, session=e.get("session") or "?")),
+                           L("its conversation is gone, a new one starts with your message. The result comes here.",
+                             "không còn conversation cũ, đã mở cái mới với lời của bạn. Kết quả sẽ gửi về đây.")
+                           if not e.get("transcript") else
+                           L("it is working right now; your message goes in when it finishes.",
+                             "đang bận; lời của bạn sẽ vào khi nó làm xong.") if queued or working(e["session"])
+                           else L("sent, Claude goes on. The result comes here.", "đã chuyển, Claude đang làm tiếp. Kết quả sẽ gửi về đây.")))
+
+
+def cmd_carry(a):
+    n, said = parse_code(a.code), sys.stdin.read().strip()
+    e, t = conversation_of(n)
+    key = wait = None
+    ok, denied = False, []
+    try:
+        with contextlib.suppress(OSError):   # a Mac asleep would not see the tap on Allow; ends with this process
+            subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        end = time.monotonic() + PHONE_BUSY_MIN * 60
+        while not key:   # one turn at a time: the tab's own, then the messages sent before this one
+            e, t = conversation_of(n)   # again each time: the message before this one may have opened a new conversation
+            fresh = not e.get("transcript")
+            if fresh or not working(e["session"]):
+                with wait_store(write=True) as w:
+                    if not phone_run_of(w, code(n) if fresh else e["session"]):
+                        key = code(n) if fresh else e["session"]
+                        w.setdefault("runs", {})[key] = {"pid": os.getpid(), "said": said[:300], "since": now().isoformat()}
+                        wait = w["sessions"].pop(e.get("session"), None)   # answered
+                        break
+            if time.monotonic() > end:
+                raise RuntimeError(L("still working after %d minutes, your message was not sent",
+                                     "sau %d phút conversation vẫn bận, lời của bạn chưa được chuyển") % PHONE_BUSY_MIN)
+            time.sleep(AWAY_POLL_S)
+        if fresh:
+            e["session"] = str(uuid.uuid4())
+        hook_log("phone %s session=%s %s: %s" % (code(n), e["session"][:8], "new" if fresh else "resume", said[:80]))
+        body, denied = phone_turn(n, e, t, said, fresh, key)
+        ok = True
+    except Exception as x:
+        body = str(x) or repr(x)
+    sid = e.get("session") or "?"
+    e["session"] = sid
+    q, tab = ok and ask_text(body), live_process(sid)
+    with wait_store(write=True) as w:
+        unasked = (w["runs"].pop(key, None) or {}).get("allowed") if key else None
+        if wait and not ok:
+            w["sessions"].setdefault(wait["session"], wait)   # nobody answered it: keep reminding
+        if ok:
+            e = dict(e, transcript=e.get("transcript") or transcript_of(sid), since=now().isoformat())
+            rec = {k: e.get(k) for k in ("session", "cwd", "repo", "transcript", "title", "config", "since")}
+            remember_code(w, n, dict(rec, kind="question", text=q) if q else rec)
+            if tab:   # it did not see this turn
+                w.setdefault("phone", {}).setdefault(sid, []).append(
+                    {"at": now().isoformat(), "said": said[:500], "result": body[:1500]})
+            if q:   # waits again; the message below is its first reminder
+                w["sessions"][sid] = dict(rec, kind="question", text=q, reminded=[now().isoformat()], **{
+                    ("about_task" if t["status"] in OPEN else "about_code") if t else "code_id": n})
+    sent, out = send([NOTIFY_CMD, "--html", phone_message(n, e, body, denied, ok, tab, unasked or ())])
+    notify_log(now(), [n], [sid], sent, out, via="phone")
+    hook_log("phone %s session=%s %s" % (code(n), sid[:8], "done" if ok else "failed: " + body[:200]))
+
+
+def phone_turn(n, e, t, said, fresh, key):
+    """One turn of the conversation in a claude of its own. Returns (reply, permission denials)."""
+    cmd, cwd = claude_cmd(), e.get("cwd") if fresh else start_dir(e)
+    if not cmd:
+        raise RuntimeError("claude was not found: set claude_cmd in %s" % CONFIG)
+    if not os.path.isdir(cwd or ""):
+        raise RuntimeError(L("its folder is gone: %s", "thư mục của nó không còn: %s") % cwd)
+    live = live_process(e["session"])
+    note = PHONE_NOTE.format(about="%s (%s)" % (code(n), conv_name(e)), lang=L("the language the user writes in", "Vietnamese")) + (TASK_NOTE.format(code=code(n), script=SCRIPT) if t else "")
+    r = subprocess.run([cmd, "-p", "--session-id" if fresh else "--resume", e["session"], "--output-format", "json",
+                        "--permission-mode", "default", "--append-system-prompt", note] +
+                       (["--name", e["title"]] if fresh and e.get("title") else []) +
+                       # the task's own bookkeeping needs no tap; the work itself still asks
+                       (["--allowedTools=" + ",".join("Bash(/usr/bin/python3 %s %s)" % (SCRIPT, x % code(n))
+                                                      for x in ("claim %s", "done %s:*"))] if t else []),
+                       input=phone_prompt(said, n, e, t, fresh), cwd=cwd, env=claude_env((live or {}).get("base") or e.get("config"), key),
+                       capture_output=True, text=True, timeout=PHONE_TURN_H * 3600)
+    try:
+        res = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        raise RuntimeError((r.stderr or r.stdout or "claude ended with status %d" % r.returncode).strip()[-500:])
+    if res.get("is_error"):
+        raise RuntimeError(str(res.get("result") or res.get("subtype") or "claude failed")[:500])
+    return (res.get("result") or "").strip() or "(no text in the reply)", res.get("permission_denials") or []
+
+
+def phone_notice(w, sid):
+    """For a tab whose conversation went on from the phone meanwhile: what it missed. A process started after the turn
+    has read it from the transcript already."""
+    turns, run = (w.get("phone") or {}).pop(sid, []), phone_run_of(w, sid)
+    since = (live_process(sid) or {}).get("startedAt") if turns else None
+    turns = [x for x in turns if not since or since / 1000 < parse_ts(x["at"]).timestamp()]
+    out = []
+    if turns:
+        out.append("[agent-reminder] The user went on with this conversation from their phone (Telegram) while this window was "
+                   "open. These turns ran in another process and are missing from the history you see; what they did is done, "
+                   "do not do it again:")
+        out += ["- %s the user wrote: %s\n  The reply was: %s" % (when(x["at"]), x["said"], x["result"]) for x in turns[-5:]]
+    if run:
+        out.append("[agent-reminder] A turn the user started from their phone is running on this conversation right now, in another "
+                   "process (they wrote: %s). Do not start the same work; tell the user it is still running." % run["said"])
+    return "\n".join(out) or None
+
 
 
 # ---------- SessionStart hook ----------
@@ -1820,9 +2299,19 @@ def main(argv=None):
     s = sub.add_parser("answer", help="answer an away-mode ask (run by the Telegram bot)")
     s.add_argument("target", help="AR12, or AR12.2 for question 2")
     g = s.add_mutually_exclusive_group(required=True)
-    g.add_argument("--pick", help="allow | always | deny | option number | yes | no")
+    g.add_argument("--pick", help="allow | all (a turn from the phone) | always | deny | option number | yes | no")
     g.add_argument("--text", help="a typed answer (permission: deny and pass the words on)")
     s.set_defaults(fn=cmd_answer)
+
+    s = sub.add_parser("say", help="pass on what the user wrote on Telegram about an AR: its conversation goes on with "
+                                   "it (run by the Telegram bot; exit 4: not about an AR)")
+    s.add_argument("--text", required=True, help="what the user wrote")
+    s.add_argument("--replied", default="", help="text of the bot's message they replied to")
+    s.set_defaults(fn=cmd_say)
+
+    s = sub.add_parser("carry", help="(started by say) run one turn of the conversation behind an AR code; the message on stdin")
+    s.add_argument("code")
+    s.set_defaults(fn=cmd_carry)
 
     a = p.parse_args(argv)
     if a.fn in (cmd_hook, cmd_track):

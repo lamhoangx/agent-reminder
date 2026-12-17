@@ -820,9 +820,8 @@ class Routes(unittest.TestCase):
         self.assertIn("cccc3333", self.run_r("notify", "--dry-run").stdout)     # the message can still be previewed
 
 
-class Away(unittest.TestCase):
-    """Away mode: the hook sends the ask with buttons through the notify command, `answer` (run by the bot)
-    writes the user's pick, the hook prints it as its decision. Anything else: no output, the terminal asks."""
+class HookCase(unittest.TestCase):
+    """reminder.py run as the hooks and the bot run it, with a notify command that records what it sends."""
 
     QUESTION = {"questions": [
         {"question": "Which database?", "header": "DB", "multiSelect": False,
@@ -881,6 +880,11 @@ class Away(unittest.TestCase):
     def permission(self):
         return self.start("PermissionRequest", tool_name="Bash",
                           tool_input={"command": "git push origin main", "description": "Push the branch"})
+
+
+class Away(HookCase):
+    """Away mode: the hook sends the ask with buttons through the notify command, `answer` (run by the bot)
+    writes the user's pick, the hook prints it as its decision. Anything else: no output, the terminal asks."""
 
     def test_permission_allow(self):
         self.run_r("away", "on")
@@ -1007,6 +1011,304 @@ class Away(unittest.TestCase):
     def test_needs_a_notify_command(self):
         self.env["AGENT_REMINDER_NOTIFY_CMD"] = ""
         self.assertIn("notify command", self.run_r("away", "on", status=2).stderr)
+
+
+FAKE_CLAUDE = '''#!/usr/bin/python3
+"""claude -p as `carry` runs it: records the call, adds the turn to the transcript, answers with $FAKE_REPLY."""
+import json, os, sys, time
+home, argv, prompt = os.environ["AGENT_REMINDER_HOME"], sys.argv[1:], sys.stdin.read()
+with open(home + "/claude.jsonl", "a") as f:
+    f.write(json.dumps({"argv": argv, "prompt": prompt, "cwd": os.getcwd(), "phone": os.environ.get("AGENT_REMINDER_PHONE"),
+                        "nested": os.environ.get("CLAUDECODE")}) + "\\n")
+time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
+reply = os.environ.get("FAKE_REPLY", "Sent.")
+if reply == "crash":
+    sys.exit("boom")
+if "--session-id" in argv:
+    sid = argv[argv.index("--session-id") + 1]
+    os.makedirs(home + "/projects/p", exist_ok=True)
+    open(home + "/projects/p/%s.jsonl" % sid, "w").write(json.dumps({"type": "user", "cwd": os.getcwd()}) + "\\n")
+print(json.dumps({"type": "result", "is_error": False, "result": reply, "permission_denials": []}))
+'''
+
+
+class Phone(HookCase):
+    """`say`: what the user writes on Telegram about an AR goes into its conversation, which runs one more turn."""
+
+    def setUp(self):
+        super().setUp()
+        cli = self.home / "claude"
+        cli.write_text(FAKE_CLAUDE)
+        cli.chmod(0o755)
+        (self.home / "config.json").write_text(json.dumps({"claude_cmd": str(cli)}))
+        self.env["CLAUDECODE"] = "1"
+        self.folder = self.home / "repo"
+        self.folder.mkdir()
+
+    def conversation(self, sid="cccc3333", text="Send the report?", **extra):
+        """A conversation that stopped on a question and was reminded: AR1 for the first one."""
+        where = os.path.realpath(self.folder)
+        tr = self.home / "projects" / re.sub("[^A-Za-z0-9]", "-", where) / (sid + ".jsonl")
+        tr.parent.mkdir(parents=True, exist_ok=True)
+        tr.write_text(json.dumps({"type": "user", "cwd": where, "message": {"content": "hi"}}) + "\n"
+                      + json.dumps({"type": "ai-title", "aiTitle": "Weekly report"}) + "\n")
+        event = dict({"hook_event_name": "Stop", "last_assistant_message": text}, **extra)
+        self.run_r("track", stdin=json.dumps(dict(event, session_id=sid, cwd="/somewhere/else", transcript_path=str(tr))))
+        self.run_r("waiting")   # issues the code
+        return tr
+
+    def say(self, text, replied="", status=0):
+        r = self.run_r("say", "--text=" + text, "--replied=" + replied, status=status)
+        return r.stderr if status else r.stdout
+
+    def calls(self):
+        f = self.home / "claude.jsonl"
+        return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+    def waiting(self):
+        return json.loads((self.home / "waiting.json").read_text())
+
+    def open_tab(self, sid, status, started=0, app="claude-vscode"):
+        (self.home / "sessions").mkdir(exist_ok=True)
+        (self.home / "sessions" / "1.json").write_text(json.dumps(
+            {"pid": os.getpid(), "sessionId": sid, "status": status, "startedAt": started, "entrypoint": app}))
+
+    REMINDER = "⏳ Conversations waiting for your answer (1)\n\n💬 AR1 (Weekly report)\n• x\nAR9 later?\n• Stop reminding: tap /done_AR1"
+
+    def test_reply_to_a_reminder_goes_on_in_its_conversation(self):
+        self.conversation()
+        self.assertIn("AR1 (Weekly report): sent", self.say("Gửi qua tele đi", self.REMINDER))
+        (msg,) = self.wait_sent(1)
+        (call,) = self.calls()
+        argv = call["argv"]
+        self.assertEqual(argv[argv.index("--resume") + 1], "cccc3333")
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "default")
+        self.assertEqual(call["cwd"], os.path.realpath(self.folder))      # where it was started, not where it moved to
+        self.assertEqual((call["phone"], call["nested"]), ("cccc3333", None))
+        self.assertTrue(call["prompt"].startswith("Gửi qua tele đi\n\n(In reply to the question AR1: Send the report?"))
+        self.assertTrue(msg[1].startswith("💬 <b>AR1 (Weekly report)</b>"))
+        self.assertIn("Sent.", msg[1])
+        self.assertEqual(self.waiting()["sessions"], {})
+
+    def test_a_reply_ending_in_a_question_waits_under_the_same_code(self):
+        self.conversation()
+        self.env["FAKE_REPLY"] = "Built.\n\nPush it?"
+        self.say("AR1 build it")
+        self.wait_sent(1)
+        entry = self.waiting()["sessions"]["cccc3333"]
+        self.assertEqual((entry["code_id"], entry["text"], len(entry["reminded"])), (1, "Push it?", 1))
+        self.env["FAKE_REPLY"] = "Pushed."
+        self.say("yes", "💬 AR1 (Weekly report)\n• repo\n\nBuilt. Push it?")
+        self.wait_sent(2)
+        self.assertIn("Push it?", self.calls()[1]["prompt"])
+
+    def test_an_answered_code_still_finds_its_conversation(self):
+        self.conversation()
+        self.run_r("track", stdin=json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "cccc3333", "prompt": "ok"}))
+        self.assertEqual(self.waiting()["sessions"], {})
+        self.assertIn("sent", self.say("gửi thêm bản tháng", self.REMINDER))
+        self.wait_sent(1)
+
+    def test_which_code(self):
+        rem = load("reminder")
+        two = "⏳ …\n💬 AR1 (a)\n/done_AR1\n💬 AR2 (b)\n/done_AR2"
+        self.assertEqual(rem.said_target("like AR5", self.REMINDER), "AR1")       # the message replied to decides
+        self.assertEqual(rem.said_target("ar2: yes", two), "AR2")
+        self.assertEqual(rem.said_target("2", "❓ AR3.2 (x) · asks you"), "AR3.2")
+        self.assertIsNone(rem.said_target("what is this", "Today 14:00 - AR7 check crashes\n15:00 - AR8 x"))
+        self.assertIsNone(rem.said_target("see /done_AR7", ""))
+        for text, replied in (("yes", two), ("AR1 and AR2 go", ""), ("AR9 yes", two)):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+                rem.said_target(text, replied)
+            self.assertIn("which one", err.getvalue())
+
+    def test_unknown_code_and_not_about_a_code(self):
+        self.assertIn("no conversation is known", self.say("AR77 go", status=3))
+        self.say("hello", status=4)
+
+    def test_task_goes_to_the_conversation_that_recorded_it_else_a_new_one(self):
+        self.run_r("add", "--title", "Check crashes", "--due", "+2h", "--run", "open the dashboard", "--cwd", str(self.folder))
+        self.assertIn("a new one starts", self.say("AR1 làm luôn đi"))
+        self.wait_sent(1)
+        (call,) = self.calls()
+        self.assertIn("run: open the dashboard", call["prompt"])
+        self.assertIn("claim AR1", call["argv"][call["argv"].index("--append-system-prompt") + 1])
+        (allowed,) = [x for x in call["argv"] if x.startswith("--allowedTools=")]   # its own bookkeeping, nothing else
+        self.assertEqual(re.sub(r"\S+/reminder.py", "R", allowed),
+                         "--allowedTools=Bash(/usr/bin/python3 R claim AR1),Bash(/usr/bin/python3 R done AR1:*)")
+        sid = call["argv"][call["argv"].index("--session-id") + 1]
+        self.assertIn("sent", self.say("AR1 thêm bản iOS"))                # the new one is its conversation now
+        self.wait_sent(2)
+        self.assertIn(sid, self.calls()[1]["argv"][self.calls()[1]["argv"].index("--resume") + 1])
+
+    def test_choice_box_left_open_is_answered_with_its_options(self):
+        self.env["CLAUDE_CODE_SESSION_ID"] = ""
+        self.conversation(hook_event_name="PreToolUse", tool_name="AskUserQuestion", tool_input=self.QUESTION)
+        self.open_tab("cccc3333", "busy")                                   # busy with the box: not a reason to wait
+        self.assertIn("sent", self.say("AR1 2"))
+        self.wait_sent(1)
+        self.assertIn("Which database? (1. Postgres, 2. SQLite)", self.calls()[0]["prompt"])
+
+    def test_waits_for_a_working_conversation_and_tells_the_open_tab(self):
+        self.conversation()
+        self.open_tab("cccc3333", "busy")
+        self.assertIn("working right now", self.say("AR1 send it"))
+        time.sleep(1.5)
+        self.assertEqual(self.calls(), [])
+        self.open_tab("cccc3333", "idle")
+        self.wait_sent(1)
+        prompt = json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "cccc3333", "prompt": "hi"})
+        out = json.loads(self.run_r("track", stdin=prompt).stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("the user wrote: AR1 send it\n  The reply was: Sent.", out)
+        self.assertEqual(self.run_r("track", stdin=prompt).stdout, "")     # told once
+
+    def test_result_says_how_to_see_the_turn_in_an_open_window(self):
+        self.conversation()
+        self.say("AR1 one")
+        self.assertNotIn("on the computer", self.wait_sent(1)[0][1])         # open nowhere: nothing to refresh
+        self.open_tab("cccc3333", "idle", app="claude-desktop")
+        self.say("AR1 two")
+        self.assertIn("press ⌘R in the Claude app", self.wait_sent(2)[1][1])
+        self.open_tab("cccc3333", "idle")
+        self.say("AR1 three")
+        self.assertIn("close the conversation and open it again", self.wait_sent(3)[2][1])
+        self.open_tab("cccc3333", "busy", app="sdk-cli")                     # a claude -p, such as a turn from the phone
+        self.say("AR1 four")
+        self.assertNotIn("on the computer", self.wait_sent(4)[3][1])
+
+    def test_a_tab_opened_after_the_turn_is_not_told(self):
+        self.conversation()
+        self.open_tab("cccc3333", "idle")
+        self.say("AR1 send it")
+        self.wait_sent(1)
+        self.open_tab("cccc3333", "idle", started=(time.time() + 5) * 1000)
+        prompt = json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "cccc3333", "prompt": "hi"})
+        self.assertEqual(self.run_r("track", stdin=prompt).stdout, "")
+
+    def test_two_messages_run_one_after_the_other(self):
+        self.conversation()
+        self.env["FAKE_SLEEP"] = "2"
+        self.say("AR1 first")
+        end = time.time() + 5
+        while not self.calls() and time.time() < end:
+            time.sleep(0.05)
+        self.assertIn("working right now", self.say("AR1 second"))
+        time.sleep(0.5)
+        self.assertEqual(len(self.calls()), 1)
+        self.wait_sent(2)
+        self.assertEqual([c["prompt"].split("\n")[0] for c in self.calls()], ["AR1 first", "AR1 second"])
+
+    def test_failure_is_reported_and_the_question_keeps_waiting(self):
+        self.conversation()
+        self.env["FAKE_REPLY"] = "crash"
+        self.say("AR1 go")
+        (msg,) = self.wait_sent(1)
+        self.assertIn("could not go on", msg[1])
+        self.assertNotIn("Ran without asking", msg[1])
+        self.assertIn("boom", msg[1])
+        self.assertEqual(self.waiting()["sessions"]["cccc3333"]["text"], "Send the report?")
+
+    def test_a_phone_turn_asks_permission_on_telegram_without_away_mode(self):
+        self.env.update(AGENT_REMINDER_PHONE="1", AGENT_REMINDER_FORCE="0", CLAUDE_CODE_SESSION_ATTENDED="0")
+        self.assertIsNone(self.finish(self.start("Stop", last_assistant_message="Push?")))   # carry does this part
+        p = self.permission()
+        self.wait_sent(1)
+        self.run_r("answer", "AR1", "--pick", "allow")
+        self.assertEqual(self.finish(p)["hookSpecificOutput"]["decision"], {"behavior": "allow"})
+
+    def test_claude_is_found_on_path_when_the_config_names_none(self):
+        (self.home / "config.json").unlink()
+        self.env["PATH"] = "%s:%s" % (self.home, self.env["PATH"])
+        self.conversation()
+        self.say("AR1 go")
+        self.wait_sent(1)
+        self.assertEqual(len(self.calls()), 1)
+
+    def phone_turn(self, key="aaaa1111"):
+        """The environment of the hooks inside a turn `carry` runs, and its entry in "runs"."""
+        (self.home / "waiting.json").write_text(json.dumps({"sessions": {}, "runs": {key: {"pid": os.getpid(), "said": "go"}}}))
+        self.env.update(AGENT_REMINDER_PHONE=key, AGENT_REMINDER_FORCE="0", CLAUDE_CODE_SESSION_ATTENDED="0")
+
+    def test_allow_all_answers_the_rest_of_the_turn(self):
+        self.phone_turn()
+        first = self.permission()
+        (msg,) = self.wait_sent(1)
+        self.assertIn("ar:AR1:all", msg[3])
+        second = self.start("PermissionRequest", tool_name="Write", tool_input={"file_path": "/x/a.txt", "content": "hi"})
+        time.sleep(1.5)
+        self.assertIsNone(first.poll())                                      # a parallel request waits its turn, replaces nothing
+        self.assertEqual(len(self.wait_sent(1)), 1)
+        self.run_r("answer", "AR1", "--pick", "all")
+        allow = {"behavior": "allow"}
+        self.assertEqual(self.finish(first)["hookSpecificOutput"]["decision"], allow)
+        self.assertEqual(self.finish(second)["hookSpecificOutput"]["decision"], allow)
+        self.assertEqual(self.finish(self.permission())["hookSpecificOutput"]["decision"], allow)
+        self.assertEqual(len(self.wait_sent(1)), 1)                          # no message for the last two
+        self.assertEqual(self.waiting()["runs"]["aaaa1111"]["allowed"], ["Write: /x/a.txt", "Bash: git push origin main"])
+
+    def test_allow_all_is_only_for_a_phone_turn(self):
+        self.run_r("away", "on")
+        p = self.permission()
+        (msg,) = self.wait_sent(1)
+        self.assertNotIn('ar:AR1:all"', msg[3])
+        self.run_r("answer", "AR1", "--pick", "all", status=2)
+        self.run_r("answer", "AR1", "--pick", "deny")
+        self.finish(p)
+
+    def test_permission_message_shows_the_change(self):
+        rem = load("reminder")
+        shown = lambda tool, **inp: "\n".join(rem.asked_for(tool, inp, "/repo"))
+        self.assertEqual(shown("Edit", file_path="/repo/a.py", old_string="def f():\n    x = 1\n    return x", new_string="def f():\n    x = a<b\n    return x"),
+                         '• <code>a.py</code>\n<pre><code class="language-diff">  def f():\n-     x = 1\n+     x = a&lt;b\n      return x</code></pre>')
+        prose = "word " * 100
+        out = shown("Edit", file_path="/repo/a.md", old_string=prose + "end.", new_string=prose + "end. Added.", replace_all=True)
+        self.assertIn("every match", out)
+        self.assertIn("end. Added.", out)
+        self.assertLess(len(out), 300)                                       # cut to the place that changed
+        self.assertIn("new file", shown("Write", file_path="/repo/none.txt", content="one\ntwo"))
+        self.assertIn("+ one\n+ two", shown("Write", file_path="/repo/none.txt", content="one\ntwo"))
+        self.assertIn("overwrites", shown("Write", file_path=__file__, content="x"))
+        out = shown("Bash", command="<" * 5000)
+        self.assertLess(len(out), 2100)
+        self.assertRegex(out, r"\d+ more characters are not shown")
+
+    def test_vietnamese_on_the_phone(self):
+        cfg = json.loads((self.home / "config.json").read_text())
+        (self.home / "config.json").write_text(json.dumps(dict(cfg, lang="vi")))
+        self.conversation()
+        self.assertIn("đã chuyển", self.say("AR1 gửi đi"))
+        (msg,) = self.wait_sent(1)
+        self.assertIn("đã làm tiếp theo lời bạn", msg[1])
+        self.assertIn("Write the reply in Vietnamese", " ".join(self.calls()[0]["argv"]))
+        self.phone_turn()
+        p = self.permission()
+        msg = self.wait_sent(2)[1]
+        self.assertIn("xin dùng", msg[1])
+        self.assertIn("Cho phép hết lượt này", json.loads(msg[3])[1][0]["text"])
+        self.assertIn("đã cho phép", self.run_r("answer", re.search(r"ar:(AR\d+):all", msg[3]).group(1), "--pick", "all").stdout)
+        self.finish(p)
+
+    def test_closing_the_window_does_not_deny_what_the_phone_turn_asks(self):
+        window = dict(self.env)
+        self.env.update(AGENT_REMINDER_PHONE="1", AGENT_REMINDER_FORCE="0", CLAUDE_CODE_SESSION_ATTENDED="0")
+        p = self.permission()
+        self.wait_sent(1)
+        store = self.waiting()
+        store["runs"] = {"aaaa1111": {"pid": os.getpid(), "said": "go"}}     # its carry
+        (self.home / "waiting.json").write_text(json.dumps(store))
+        self.env = window
+        for event in ("UserPromptSubmit", "SessionEnd"):
+            out = self.run_r("track", stdin=json.dumps({"hook_event_name": event, "session_id": "aaaa1111", "prompt": "hi"})).stdout
+            self.assertEqual("running on this conversation right now" in out, event == "UserPromptSubmit")
+        time.sleep(1.5)
+        self.assertIsNone(p.poll())                                          # still waits for the tap
+        self.run_r("answer", "AR1", "--pick", "allow")
+        self.assertEqual(self.finish(p)["hookSpecificOutput"]["decision"], {"behavior": "allow"})
+
+    def test_markdown_becomes_telegram_html(self):
+        rem = load("reminder")
+        self.assertEqual(rem.md_html("## Done\n**3** of `a<b`\n```sh\nls **x**\n```\n[log](https://x.y/z)"),
+                         '<b>Done</b>\n<b>3</b> of <code>a&lt;b</code>\n<pre>ls **x**</pre>\n<a href="https://x.y/z">log</a>')
 
 
 class FakeTelegram:
@@ -1144,7 +1446,9 @@ class Telegram(unittest.TestCase):
 
     def test_reply_commands_and_help(self):
         self.assertEqual(self.handle(self.message("dùng Postgres", replied="❓ AR2.1 · DB\n• repo"))[0],
-                         [["answer", "AR2.1", "--text", "dùng Postgres"]])
+                         [["say", "--text=dùng Postgres", "--replied=❓ AR2.1 · DB\n• repo"]])
+        self.assertEqual(self.handle(self.message("AR7 push it"))[0], [["say", "--text=AR7 push it", "--replied="]])
+        self.assertIn("/away", self.handle(self.message("AR7?"), rc=4)[1][0][1]["text"])   # not for a code: the help
         self.assertEqual(self.handle(self.message("/away"))[0], [["away", "on"]])
         self.assertEqual(self.handle(self.message("/back"))[0], [["away", "off"]])
         self.assertEqual(self.handle(self.message("/done_AR7"))[0], [["done", "AR7", "--result", "OK: reported done from Telegram"]])

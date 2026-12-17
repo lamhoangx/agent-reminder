@@ -23,7 +23,7 @@
   <rect x="38" y="152" width="3" height="28" fill="#3a95d5"/>
   <text x="50" y="171" fill="#000000">Push the fix to main?</text>
   <text x="38" y="200" fill="#000000">• Stop reminding: tap <tspan fill="#168acd">/done_AR12</tspan></text>
-  <text x="38" y="228" fill="#000000">👉 Answering in that conversation stops the reminders.</text>
+  <text x="38" y="228" fill="#000000">👉 Reply to this message: Claude goes on with your answer.</text>
 
   <text x="38" y="266" font-weight="700" fill="#000000">⏰ Follow-up tasks due (1)</text>
   <text x="38" y="294" font-weight="700" fill="#000000">AR7 (Release 3.2.0) · Re-check crashes after 24 h</text>

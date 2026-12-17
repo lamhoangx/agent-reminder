@@ -113,6 +113,7 @@ More: [SKILL.md](skills/agent-reminder/SKILL.md) (how the skill behaves in a ses
 Without Telegram (the default) **nothing leaves your machine**: reminders show up only inside Claude Code. With Telegram you also get:
 
 - **Reminders while no session is open:** a waiting conversation after 5, 15 and 45 min; a due task once. Everything goes in one merged message.
+- **Reply to go on:** reply to any message about an AR and its conversation goes on with your words.
 - **Away mode:** answer permission prompts, choice boxes and Claude's questions from your phone.
 
 ![A reminder and an away-mode prompt on Telegram](docs/images/telegram.svg)
@@ -131,6 +132,20 @@ Without Telegram (the default) **nothing leaves your machine**: reminders show u
 - Use a bot that no other program reads (Telegram gives a bot's messages to one reader only).
 - Tap `/done_AR7` in a message to close that item.
 - Turn it off: `./install.sh setup --no-telegram`.
+- Messages in Vietnamese: add `"lang": "vi"` to `~/.claude-agent-reminder/config.json`.
+
+### Reply to go on
+
+Reply to a message about an AR, or write its code yourself (`AR7 push it`). Away mode is not needed, and the question may be old or already answered.
+
+1. The conversation behind the code gets your words and runs one more turn, in a `claude` process of its own. If it is working, your message waits until it finishes.
+2. The result comes back under the same code. Reply to it to go on.
+3. If the conversation can no longer be opened, or a follow-up task has none, a new one starts in the same folder.
+
+- **Permission requests go to your phone**, with the command or the change to the file. These turns always use the `default` permission mode, even if the tab skips permission prompts.
+- **Allow all, this turn** stops the asking until Claude has replied: everything then runs, deleting, pushing and sending included. The result lists what ran that way. Your `deny` rules still apply.
+- A tab that already has the conversation open does not show the turn. Claude is told what it missed at your next message there. To see it: ⌘R in the Claude desktop app, elsewhere close the conversation and open it again.
+- `claude` is taken from `claude_cmd` in `config.json`, then `PATH`, then the VS Code extension.
 
 ### Away mode
 
