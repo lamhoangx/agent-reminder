@@ -42,7 +42,7 @@ SERVE_LABEL = "local.%s-telegram" % NAME   # keeps examples/telegram.py serve ru
 SERVE_PLIST = os.path.expanduser("~/Library/LaunchAgents/%s.plist" % SERVE_LABEL)
 TELEGRAM = os.path.join(REPO, "examples", "telegram.py")
 STORE = os.path.expanduser(os.environ.get("AGENT_REMINDER_HOME", "~/.claude-agent-reminder"))
-CONFIG = os.path.join(STORE, "config.json")  # {"notify_cmd": push script, "script": installed reminder.py}
+CONFIG = os.path.join(STORE, "config.json")  # {"notify_cmd": push script, "script": installed reminder.py, "task_approval": "phone"}
 BACKUP_SUFFIX = ".bak-" + NAME
 
 AWAY_TIMEOUT = 240 * 60 + 120   # away mode waits up to reminder.py AWAY_WAIT_MIN for the Telegram answer;
@@ -288,10 +288,12 @@ def cmd_setup(notify_cmd=None, no_notify=False, telegram=False):
     if no_notify or notify_cmd:
         cfg.pop("notify_cmd", None)
         cfg.pop("telegram_serve", None)
+    if no_notify:
+        cfg.pop("task_approval", None)   # no push, nothing to approve on a phone (your own command: set it in config.json)
     if notify_cmd:
         cfg["notify_cmd"] = notify_cmd
     if telegram:
-        cfg.update(notify_cmd=TELEGRAM, telegram_serve=True)
+        cfg.update(notify_cmd=TELEGRAM, telegram_serve=True, task_approval="phone")   # its serve answers Run / Snooze / Drop
     cfg["script"] = p["script"]   # lets a bot find reminder.py (for /done AR7) without knowing the config dir
     write_config(cfg)
     cmd = cfg.get("notify_cmd")

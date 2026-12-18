@@ -114,6 +114,7 @@ Without Telegram (the default) **nothing leaves your machine**: reminders show u
 
 - **Reminders while no session is open:** a waiting conversation after 5, 15 and 45 min; a due task once. Everything goes in one merged message.
 - **Reply to go on:** reply to any message about an AR and its conversation goes on with your words.
+- **Approve a due task on your phone:** Run / Snooze / Drop buttons, and Run opens a new conversation that reports back.
 - **Away mode:** answer permission prompts, choice boxes and Claude's questions from your phone.
 
 ![A reminder and an away-mode prompt on Telegram](docs/images/telegram.svg)
@@ -147,6 +148,18 @@ Reply to a message about an AR, or write its code yourself (`AR7 push it`). Away
 - A tab that already has the conversation open does not show the turn. Claude is told what it missed at your next message there. To see it: ⌘R in the Claude desktop app, elsewhere close the conversation and open it again.
 - `claude` is taken from `claude_cmd` in `config.json`, then `PATH`, then the VS Code extension.
 
+### Approve a due task on your phone
+
+By default a due task is offered in the next conversation you open, which can interrupt what you are doing there. With `"task_approval": "phone"` in `config.json` (`setup --telegram` sets it) that never happens:
+
+1. When the task is due you get one message for it: what it will do, and the buttons **Run**, **Drop**, **1 hour**, **3 hours**, **Tomorrow 9h**. No conversation at your computer mentions it.
+2. **Run** starts a new conversation in the folder where the task was recorded. It claims the task, does it and closes it. Permission requests go to your phone as in the section above, so approving the task does not approve a push or a deploy inside it.
+3. The result comes back under the task's code, with whether the task is done. Reply to it to go on in that conversation.
+
+- Instead of tapping, reply to the message with `run`, `drop` or `snooze 17h`.
+- If the buttons cannot be shown, or you decide nothing for 4 hours, a conversation offers the task again as before.
+- A run that fails leaves the task open: reply `run` to try again.
+
 ### Away mode
 
 - **On:** `/away` in the bot, or `reminder.py away on`.
@@ -168,10 +181,11 @@ While it is on, every Claude Code conversation on this machine sends its asks to
 <summary>Use your own channel instead of Telegram</summary>
 
 - `./install.sh setup --notify-cmd /path/to/script`: the script is called as `<script> --html "<Telegram-flavoured HTML>"` and exits 0 once sent.
-- **Buttons (away mode):** it also gets `--buttons '<inline_keyboard JSON>'`, with `callback_data` = `ar:<code>:<pick>`. A script that cannot show buttons must exit non-zero; the terminal then asks at once.
+- **Buttons (away mode, approving a due task):** it also gets `--buttons '<inline_keyboard JSON>'`, with `callback_data` = `ar:<code>:<pick>`. A script that cannot show buttons must exit non-zero; the terminal then asks at once.
 - **Your bot**, after checking that the tap or reply comes from you, runs:
   ```bash
   reminder.py answer AR12 --pick allow            # allow | always | deny | yes | no | an option number
+  reminder.py answer AR7 --pick run               # a due task: run | drop | z1h | z3h | zmai (snooze 1 h / 3 h / tomorrow 9h)
   reminder.py answer AR12.2 --text "your words"   # a reply: the first AR code in the message is the target
   reminder.py done AR7 --result "…"               # for /done_AR7
   ```

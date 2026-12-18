@@ -113,6 +113,7 @@ Thêm: [SKILL.md](skills/agent-reminder/SKILL.md) (skill chạy thế nào trong
 Không dùng Telegram (mặc định) thì **không có gì rời khỏi máy**: nhắc chỉ hiện trong Claude Code. Thêm Telegram thì có thêm:
 
 - **Nhắc khi không mở phiên nào:** conversation đang chờ được nhắc sau 5, 15 và 45 phút; việc chờ tới hạn nhắc một lần. Tất cả gộp vào một tin.
+- **Duyệt việc tới hạn ngay trên điện thoại:** nút Chạy / Hoãn / Bỏ; Chạy mở conversation mới và gửi kết quả về.
 - **Chế độ vắng mặt:** trả lời hỏi quyền, hộp chọn và câu hỏi của Claude từ điện thoại.
 
 ![Tin nhắc và hỏi quyền ở chế độ vắng mặt trên Telegram](docs/images/telegram.svg)
@@ -146,6 +147,18 @@ Reply một tin có mã AR, hoặc tự gõ mã (`AR7 push đi`). Không cần b
 - Tab đang mở sẵn conversation không hiện lượt này. Khi bạn gõ tiếp ở đó, Claude được báo phần đã bỏ lỡ. Muốn xem: bấm ⌘R trong app Claude Desktop, chỗ khác thì đóng conversation rồi mở lại.
 - `claude` lấy từ `claude_cmd` trong `config.json`, rồi `PATH`, rồi bản trong extension VS Code.
 
+### Duyệt việc tới hạn trên điện thoại
+
+Mặc định việc tới hạn được đưa ra ở conversation tiếp theo bạn mở, có thể chen ngang việc bạn đang làm. Đặt `"task_approval": "phone"` trong `config.json` (`setup --telegram` tự đặt) thì không còn chen ngang:
+
+1. Việc tới giờ thì bạn nhận một tin riêng cho nó: nó sẽ làm gì, kèm nút **Chạy**, **Bỏ**, **1 giờ**, **3 giờ**, **Mai 9h**. Conversation trên máy không nhắc tới nó.
+2. **Chạy** mở một conversation mới trong thư mục nơi việc được ghi. Nó nhận việc, làm và đóng việc. Xin quyền vẫn gửi về điện thoại như mục trên, nên duyệt việc không có nghĩa là duyệt luôn push hay deploy nằm trong đó.
+3. Kết quả về lại dưới mã của việc, kèm việc đã xong chưa. Reply tin đó để làm tiếp trong conversation ấy.
+
+- Thay vì bấm, reply tin bằng `chạy`, `bỏ` hoặc `hoãn 17h`.
+- Nút không hiện được, hoặc 4 giờ không quyết gì, thì conversation trên máy lại đưa việc ra như trước.
+- Lượt chạy lỗi thì việc vẫn mở: reply `chạy` để thử lại.
+
 ### Chế độ vắng mặt
 
 - **Bật:** `/away` trong bot, hoặc `reminder.py away on`.
@@ -167,10 +180,11 @@ Khi bật, mọi conversation Claude Code trên máy này gửi câu hỏi lên 
 <summary>Dùng kênh của bạn thay cho Telegram</summary>
 
 - `./install.sh setup --notify-cmd /đường/dẫn/script`: script được gọi `<script> --html "<tin HTML kiểu Telegram>"` và thoát 0 khi đã gửi.
-- **Nút bấm (chế độ vắng mặt):** script nhận thêm `--buttons '<JSON inline_keyboard>'`, `callback_data` dạng `ar:<mã>:<lựa chọn>`. Script không hiện được nút thì phải thoát khác 0; khi đó terminal hỏi ngay.
+- **Nút bấm (chế độ vắng mặt, duyệt việc tới hạn):** script nhận thêm `--buttons '<JSON inline_keyboard>'`, `callback_data` dạng `ar:<mã>:<lựa chọn>`. Script không hiện được nút thì phải thoát khác 0; khi đó terminal hỏi ngay.
 - **Bot của bạn**, sau khi kiểm người bấm hay reply đúng là bạn, chạy:
   ```bash
   reminder.py answer AR12 --pick allow            # allow | always | deny | yes | no | số thứ tự
+  reminder.py answer AR7 --pick run               # việc tới hạn: run | drop | z1h | z3h | zmai (hoãn 1 giờ / 3 giờ / mai 9h)
   reminder.py answer AR12.2 --text "lời của bạn"  # reply: mã AR đầu tiên trong tin là đích
   reminder.py done AR7 --result "…"               # cho /done_AR7
   ```

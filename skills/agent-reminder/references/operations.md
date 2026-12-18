@@ -158,6 +158,29 @@ opens, before its prompt: seen 15/12 in VS Code) and then opens a tab whose firs
   at a session start is pushed too: a session brings it up only once its own work is done, maybe much later (user 16/12/2026;
   before, an offer counted as seen and cancelled the push). Snoozing or changing the due time reminds again at the new
   time. A failed send is retried next run.
+- **Approving a due task on the phone** (user 18/12/2026: a due task came up in the conversation the user was working in, as
+  an AskUserQuestion about opening a new tab). `"task_approval": "phone"` in `config.json` (or `AGENT_REMINDER_TASK_APPROVAL=phone`;
+  `setup --telegram` sets it, `setup --no-telegram` removes it; with your own `notify_cmd` you set it by hand) changes three things:
+  1. `notify` sends one message per due task (up to `PHONE_PER_RUN` = 8 per run) with what it will do, the last precheck, and the
+     buttons Run / Drop / 1 h / 3 h / Tomorrow 9h (`callback_data` `ar:AR7:run|drop|z1h|z3h|zmai`, built by `task_message()`).
+     `notify_cmd` gets `--buttons <inline_keyboard JSON>` and must exit non-zero when it cannot show them: that task then goes
+     out as the plain message and is offered in a conversation as before. A sent task gets `phone_asked_at`.
+  2. The `SessionStart` hook leaves a task out of the block while `phone_owned()`: asked within the last `PHONE_WAIT_MIN` (240)
+     minutes, or due less than `PHONE_GRACE_MIN` (30) minutes ago and not pushed yet. Past either limit (push failing, bot down)
+     a conversation offers it again. A task of a repo with its own route is never the phone's.
+  3. The bot passes a tap on as `reminder.py answer AR7 --pick <pick>` (`task_pick()`; exit 3 = no longer open, so the bot removes
+     the buttons). Snooze and Drop are `snooze_task()` / `close()`. Run is `approve_task()`: it marks `phone_run` on the task (a
+     second tap while it runs exits 3) and starts `reminder.py carry AR7 --new` detached. That is a `claude -p --session-id <new>
+     --name <title>` in the task's folder and Claude Code config dir (`run_conversation()`), permission mode `default`,
+     `AGENT_REMINDER_PHONE=AR7` so every Allow / Deny goes to Telegram, `claim` and `done` of that code allowed without a tap, the
+     prompt `RUN_SAID` + the task's details. Approving the task does not approve pushes, rollouts or messages inside it: they
+     still ask on Telegram. The result message (`phone_message(..., task=t)`, starts `▶️ AR7 (title)`) says whether the task is
+     done, snoozed or still open; a reply to it goes on in that conversation (`waiting.json` `codes` now maps AR7 to it).
+     A run that fails goes back to `pending` (keeps `phone_asked_at`): reply `run` to try again.
+  A reply that is only `run` / `chạy`, `drop` / `bỏ`, or `snooze <time>` / `hoãn <time>` to a task asked this way does the same
+  (`task_words()` inside `say`); other words go to the conversation that recorded the task, as for any AR.
+  The bot needs only one rule: pass `ar:<code>:<pick>` through to `answer` whatever the pick (`examples/telegram.py` does; the
+  bot of the author's setup too).
 - Sent through `notify_cmd` in `config.json` (or the variable `AGENT_REMINDER_NOTIFY_CMD`). Without one nothing is sent: tasks
   and conversations wait for the start of the next session.
 - Codes always carry a name: `AR7 (conversation name)` (`task_label`, `wait_label`). A task shows the conversation that recorded
@@ -194,6 +217,7 @@ opens, before its prompt: seen 15/12 in VS Code) and then opens a tab whose firs
 - `AGENT_REMINDER_FORCE=1`: run the hooks in `claude -p` too (for testing).
 - `AGENT_REMINDER_HOME=<dir>`: a separate store (for testing).
 - `AGENT_REMINDER_NOTIFY_CMD=<command>`: use another notify command (for testing).
+- `AGENT_REMINDER_TASK_APPROVAL=phone`: the `"task_approval": "phone"` setting for one run (for testing).
 ## 9. Tests
 At the repo root: `python3 -m unittest tests.test_agent_reminder`. Hooks run with `/usr/bin/python3` (3.9), so run the tests
 with it too before committing.

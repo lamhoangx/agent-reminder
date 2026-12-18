@@ -491,6 +491,9 @@ def cmd_open(a):
             die("%s is running in session %s since %s" % (task_label(t), c.get("session"), when(c["at"])))
         if t["status"] not in OPEN:
             die("%s is already %s" % (task_label(t), t["status"]))
+        pr = t.get("phone_run") or {}
+        if pr and (alive(pr["pid"]) if pr.get("pid") else now() - parse_ts(pr["at"]) < dt.timedelta(minutes=2)):
+            die("%s is already running: the user approved it on their phone" % task_label(t))
         if sid and not a.dry_run:   # before the new tab starts: its session-start block must not offer it again
             t.setdefault("offers", {})[sid] = now().isoformat()
     cwd = (t.get("origin") or {}).get("cwd") or ""
@@ -575,19 +578,24 @@ def cmd_cancel(a):
     close(a, "cancelled", "cancelled")
 
 
-def cmd_snooze(a):
+def snooze_task(tid, text, note=None):
     try:
-        due = parse_due(a.due)
+        due = parse_due(text)
     except DueError as e:
         die(str(e))
     with store(write=True) as data:
-        t = find(data, a.id)
+        t = find(data, tid)
         if t["status"] not in OPEN:
             die("%s is already %s" % (task_label(t), t["status"]))
         t.update(status="pending", due=due.isoformat())
-        for key in ("claimed", "offers", "notified_at"):
+        for key in ("claimed", "offers", "notified_at", "phone_asked_at", "phone_run"):
             t.pop(key, None)
-        log_event(t, "snoozed", a.note)
+        log_event(t, "snoozed", note)
+    return t, due
+
+
+def cmd_snooze(a):
+    t, due = snooze_task(a.id, a.due, a.note)
     print("%s snoozed until %s." % (task_label(t), when(due)))
 
 
@@ -626,6 +634,7 @@ def cmd_edit(a):
             except DueError as e:
                 die(str(e))
             t.pop("notified_at", None)
+            t.pop("phone_asked_at", None)
             changed.append("due")
         if not changed:
             die("nothing to edit")
@@ -1218,6 +1227,59 @@ def needs_notify(t, ref):
     return t["status"] == "pending" and not t.get("notified_at") and parse_ts(t["due"]) <= ref
 
 
+# ---------- Approve a due task on the phone ----------
+# User 18/12/2026: a due task came up in the conversation the user was working in (a box asking to open a new tab).
+# With config.json "task_approval": "phone" the push message of a due task carries Run / Snooze / Drop buttons and
+# no conversation offers it. Run (or the word "run" in a reply): `approve_task` starts `carry --new`, a claude -p in
+# a conversation of its own, in the folder the task was recorded in; its Allow / Deny requests and its result go
+# to Telegram under the task's code (permission mode default, as for every turn from the phone).
+# The bot that shows the buttons must run `answer <code> --pick <pick>` for a tap: the pick is one of TASK_PICKS.
+# If it cannot show buttons the send fails, the task goes out as plain text and the session-start offer stays.
+
+PHONE_GRACE_MIN = 30   # a due task the push has not reached yet: sessions leave it for this long, then offer it (push failing)
+PHONE_WAIT_MIN = 240   # asked on the phone and undecided for this long (bot down?): sessions offer it again
+PHONE_PER_RUN = 8      # messages with buttons per `notify` run; the rest follows 5 minutes later
+TASK_SNOOZE = {"z1h": "+1h", "z3h": "+3h", "zmai": "tomorrow 9h"}
+TASK_PICKS = ("run", "drop") + tuple(TASK_SNOOZE)
+
+
+def task_approval():
+    return bool(NOTIFY_CMD) and (os.environ.get("AGENT_REMINDER_TASK_APPROVAL") or load_config().get("task_approval")) == "phone"
+
+
+def phone_owned(t, ref):
+    """A due task the user decides on their phone: a conversation at the computer does not offer it. Not pushed yet:
+    PHONE_GRACE_MIN since due; pushed: until PHONE_WAIT_MIN after the message. Tasks of a repo with its own bot
+    (routes.json) are not asked here."""
+    if t["status"] != "pending" or not task_approval() or route_of((t.get("origin") or {}).get("cwd"), load_routes()):
+        return False
+    asked = t.get("phone_asked_at")
+    if asked:
+        return ref - parse_ts(asked) < dt.timedelta(minutes=PHONE_WAIT_MIN)
+    return not t.get("notified_at") and ref - parse_ts(t["due"]) < dt.timedelta(minutes=PHONE_GRACE_MIN)
+
+
+def task_message(t, ref):
+    """A due task as one Telegram message (HTML) with its buttons: callback data ar:<code>:<pick>."""
+    c, o = code(t["id"]), t.get("origin") or {}
+    run, chk = " ".join((t.get("run") or "").split()), t.get("last_check")
+    out = ["⏰ <b>%s · %s</b>" % (tg(task_label(t, titled=True)), tg(t["title"])),
+           L("• <code>%s</code> · due %s · %s", "• <code>%s</code> · hẹn %s · %s") % (
+               tg(o.get("repo") or os.path.basename(o.get("cwd") or "") or "?"), tg_when(t["due"], ref), late_words(t, ref).lower())]
+    if run:
+        out.append("<blockquote>%s</blockquote>" % tg(run[:400] + ("…" if len(run) > 400 else "")))
+    if chk and chk.get("text"):
+        out.append(L("• Last check: %s", "• Kiểm lần cuối: %s") % tg(" ".join(chk["text"].split())[:200]))
+    out.append(L("👉 Tap <b>Run</b>: a new conversation does it and the result comes back here. Or Snooze / Drop. "
+                 "Already finished: /done_%s",
+                 "👉 Bấm <b>Chạy</b>: mở conversation mới làm việc này, kết quả gửi về đây. Hoặc Hoãn / Bỏ. "
+                 "Đã xong rồi: /done_%s") % c)
+    btn = lambda text, pick: {"text": text, "callback_data": "ar:%s:%s" % (c, pick)}
+    return "\n".join(out), [[btn(L("▶️ Run", "▶️ Chạy"), "run"), btn(L("🗑 Drop", "🗑 Bỏ"), "drop")],
+                            [btn(L("⏰ 1 hour", "⏰ 1 giờ"), "z1h"), btn(L("⏰ 3 hours", "⏰ 3 giờ"), "z3h"),
+                             btn(L("⏰ Tomorrow 9h", "⏰ Mai 9h"), "zmai")]]
+
+
 def tg(s):
     """Plain text inside Telegram HTML."""
     return html.escape(str(s or ""), quote=False)
@@ -1391,6 +1453,20 @@ def cmd_notify(a):
     tasks, waits, routed_ids, routed_sids, errors = notify_routed(tasks, waits, ref, a.dry_run)
     if not NOTIFY_CMD and not a.dry_run:
         tasks, waits = [], []   # no default channel: what has no route waits for the next session start
+    asked = []   # due tasks sent with Run / Snooze / Drop buttons: decided on the phone, not offered in a conversation
+    if tasks and task_approval():
+        for t in tasks[:PHONE_PER_RUN]:
+            text, buttons = task_message(t, ref)
+            if a.dry_run:
+                print(text, "[ %s ]" % " | ".join(b["text"] for row in buttons for b in row), "", sep="\n")
+                asked.append(t["id"])
+                continue
+            ok, out = send([NOTIFY_CMD, "--html", text, "--buttons", json.dumps(buttons, ensure_ascii=False)])
+            notify_log(ref, [t["id"]], {}, ok, out, via="task")
+            if not ok:   # cannot show buttons (or Telegram is down): this and the rest go out as plain text below
+                break
+            asked.append(t["id"])
+        tasks = [t for t in tasks if t["id"] not in asked]
     ids = [t["id"] for t in tasks]
     sids = {e["session"]: e["since"] for e in waits}
     ok, out = True, ""
@@ -1408,14 +1484,16 @@ def cmd_notify(a):
     if not ok:
         ids, sids = [], {}
         errors.append(out[-300:])
-    ids += routed_ids
+    ids += routed_ids + asked
     sids.update(routed_sids)
     if ids:
         with store(write=True) as data:
             for t in data["tasks"]:
                 if t["id"] in ids and t["status"] == "pending":
                     t["notified_at"] = ref.isoformat()
-                    log_event(t, "notified", session="")
+                    if t["id"] in asked:
+                        t["phone_asked_at"] = ref.isoformat()
+                    log_event(t, "asked on the phone" if t["id"] in asked else "notified", session="")
     if sids:
         with wait_store(write=True) as w:
             for s, since in sids.items():
@@ -1660,6 +1738,8 @@ def cmd_answer(a):
     m = TARGET.fullmatch(a.target.strip()) or die("invalid code %r: AR12, or AR12.2 for question 2" % a.target)
     n, qi = int(m.group(1)), int(m.group(2) or 1) - 1
     text = (a.text or "").strip()
+    if a.pick in TASK_PICKS:   # a button of a due task's message
+        return task_pick(n, a.pick)
     with wait_store(write=True) as w:
         sid = waiting_by_code(w, n)
         e = w["sessions"][sid] if sid else {}
@@ -1767,6 +1847,90 @@ TASK_NOTE = (
     " {code} is a follow-up task (details in the message). If the user wants it run: `/usr/bin/python3 {script} claim "
     "{code}`, do it, then `/usr/bin/python3 {script} done {code} --result \"<result>\"`. To postpone or drop it: `snooze` / "
     "`cancel`.")
+RUN_SAID = (
+    "The user approved follow-up task {code} on Telegram: run it now. Claim it, read the details below, do what `run` says "
+    "(load the `skill` it names, if any), then close it with done, or snooze it if it needs more waiting. Approving the task "
+    "does not approve what it writes outside (push, rollout, sync, deploy, sending messages): those still ask, and the "
+    "request reaches their phone.")
+
+
+def run_conversation(t):
+    """The conversation `carry --new` starts for task t: its folder, in the Claude Code config dir the task was recorded in."""
+    o = t.get("origin") or {}
+    tr = o.get("transcript") if os.path.exists(o.get("transcript") or "") else transcript_of(o.get("session"))
+    return {"session": None, "cwd": o.get("cwd"), "repo": o.get("repo") or os.path.basename(o.get("cwd") or ""),
+            "title": t["title"], "config": os.path.dirname(os.path.dirname(os.path.dirname(tr))) if tr else None}
+
+
+def open_task(n):
+    """Task n if it still takes a decision, else exit 3 (the bot then removes the buttons of the message)."""
+    with store() as data:
+        t = next((x for x in data["tasks"] if x["id"] == n), None)
+    if not t or t["status"] not in OPEN:
+        die(L("%s is already closed, or unknown", "%s đã đóng hoặc không còn") % code(n), status=3)
+    return t
+
+
+def approve_task(n):
+    """The user approved task n on their phone: `carry --new` runs it in a conversation of its own. Returns the task."""
+    with store(write=True) as data:
+        t = next((x for x in data["tasks"] if x["id"] == n), None)
+        if not t or t["status"] not in OPEN:
+            die(L("%s is already closed, or unknown", "%s đã đóng hoặc không còn") % code(n), status=3)
+        pr, c = t.get("phone_run") or {}, t.get("claimed") or {}
+        if t["status"] == "running" and not is_stale(t) and not pr:
+            die(L("%s is already running in session %s", "%s đang chạy ở session %s") % (code(n), (c.get("session") or "?")[:8]), status=3)
+        if pr and (alive(pr["pid"]) if pr.get("pid") else now() - parse_ts(pr["at"]) < dt.timedelta(minutes=2)):
+            die(L("%s is already running from your phone", "%s đang chạy rồi (do bạn bấm Chạy)") % code(n), status=3)
+        t["phone_run"] = {"at": now().isoformat()}
+        log_event(t, "approved", "Telegram", session="")
+    p = subprocess.Popen([sys.executable, SCRIPT, "carry", code(n), "--new"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)   # outlives a restart of the bot
+    p.stdin.write(RUN_SAID.format(code=code(n)).encode())
+    p.stdin.close()
+    with store(write=True) as data:
+        next(x for x in data["tasks"] if x["id"] == n)["phone_run"]["pid"] = p.pid
+    return t
+
+
+def task_pick(n, pick):
+    """A button of a due task's message: run it, drop it, or snooze it. Prints the line the bot shows the user."""
+    open_task(n)
+    if pick == "run":
+        t = approve_task(n)
+        print(L("%s: a new conversation is running it, the result comes here.",
+                "%s: đang mở conversation mới để chạy, kết quả sẽ gửi về đây.") % task_label(t))
+    elif pick == "drop":
+        close(argparse.Namespace(id=code(n), note="dropped on Telegram"), "cancelled", "cancelled")
+    else:
+        t, due = snooze_task(code(n), TASK_SNOOZE[pick], "snoozed on Telegram")
+        print(L("%s snoozed until %s.", "%s hoãn tới %s.") % (task_label(t), tg_when(due.isoformat(), now())))
+
+
+# What the user may type instead of tapping, in a reply to a due task's message (Vietnamese too).
+RUN_WORDS = re.compile(r"(run|go|ok|okay|yes|ya|chay|duyet|dong y|co|oke|retry|thu lai)(\s+(di|nhe|luon|ngay|nha|lai|again))?[.!]*")
+DROP_WORDS = re.compile(r"(drop|cancel|bo|huy|thoi|bo di|huy di)[.!]*")
+SNOOZE_WORDS = re.compile(r"(snooze|later|hoan|doi)\s+(.+)")
+
+
+def task_words(n, said):
+    """`say` for a task asked on the phone: the words are its answer. Returns True when they were."""
+    with store() as data:
+        t = next((x for x in data["tasks"] if x["id"] == n), None)
+    if not t or t["status"] not in OPEN or not t.get("phone_asked_at"):
+        return False
+    w = plain(TARGET.sub(" ", said)).strip()
+    m = SNOOZE_WORDS.fullmatch(w)
+    if RUN_WORDS.fullmatch(w):
+        task_pick(n, "run")
+    elif DROP_WORDS.fullmatch(w):
+        task_pick(n, "drop")
+    elif m:
+        snooze = snooze_task(code(n), m.group(2), "snoozed on Telegram")
+        print(L("%s snoozed until %s.", "%s hoãn tới %s.") % (task_label(snooze[0]), tg_when(snooze[1].isoformat(), now())))
+    else:
+        return False
+    return True
 
 
 def said_target(text, replied):
@@ -1887,12 +2051,12 @@ def asked_line(e):
     return e.get("text") or ""
 
 
-def phone_prompt(said, n, e, t, fresh):
+def phone_prompt(said, n, e, t, fresh, new=False):
     asked, notes = asked_line(e), []
     if asked:
         notes.append("In reply to %s %s: %s" % ("a permission request, not carried out," if e.get("kind") == "permission"
                                                 else "the question", code(n), asked))
-    if fresh:
+    if fresh and not new:
         notes.append("The earlier conversation about this%s can no longer be opened; this is a new one in its folder."
                      % (" (%s)" % e["title"] if e.get("title") else ""))
     if t:
@@ -1931,13 +2095,29 @@ def phone_turn_allows(sid, what):
         time.sleep(AWAY_POLL_S)
 
 
-def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=()):
+def task_note(t, ok):
+    """Where a task the user approved on the phone stands after its run: one line for the result message."""
+    c, st = code(t["id"]), t["status"]
+    if st == "done":
+        return L("✅ The task is done.", "✅ Việc đã xong.")
+    if st == "cancelled":
+        return L("The task was dropped.", "Việc đã bỏ.")
+    if st == "pending":
+        return L("⏰ The task is waiting again, due %s.", "⏰ Việc hẹn lại lúc %s.") % tg_when(t["due"], now()) if ok else \
+            L("⏸ The task is still open: reply \"run\" to try again, or tap /done_%s.",
+              "⏸ Việc vẫn mở: reply \"chạy\" để thử lại, hoặc bấm /done_%s.") % c
+    return L("⏸ The task is not closed yet: reply to this message to go on, or tap /done_%s.",
+             "⏸ Việc chưa đóng: reply tin này để làm tiếp, hoặc bấm /done_%s.") % c
+
+
+def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=(), task=None):
     """The turn's result on Telegram. It starts with the code, so a reply to it goes on (HEAD_CODE). `tab`: the
     live_process that has the conversation open. It shows what it has in memory: Claude Desktop reads the transcript
     again on ⌘R, not when switching back to the conversation (seen 17/12/2026)."""
-    out = ["%s <b>%s (%s)</b>" % ("💬" if ok else "⚠️", code(n), tg(conv_name(e))),
-           "• <code>%s</code> · %s" % (tg(e.get("repo") or "?"), L("went on with your message", "đã làm tiếp theo lời bạn") if ok
-                                           else L("could not go on", "không làm tiếp được")), "",
+    did = (L("ran the follow-up task", "đã chạy việc hẹn"), L("could not run the task", "không chạy được việc hẹn")) if task else \
+        (L("went on with your message", "đã làm tiếp theo lời bạn"), L("could not go on", "không làm tiếp được"))
+    out = ["%s <b>%s (%s)</b>" % ("▶️" if task and ok else "💬" if ok else "⚠️", code(n), tg(conv_name(e))),
+           "• <code>%s</code> · %s" % (tg(e.get("repo") or "?"), did[not ok]), "",
            md_html(body[:PHONE_REPLY_MAX]) + (L("\n… <i>(the rest is in the conversation)</i>", "\n… <i>(phần còn lại nằm trong conversation)</i>")
                                               if len(body) > PHONE_REPLY_MAX else "")]
     if unasked:
@@ -1945,6 +2125,8 @@ def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=()):
                 + "; ".join("<code>%s</code>" % tg(x) for x in unasked[:4]) + ("; …" if len(unasked) > 4 else "")]
     out += [L("⛔ Not allowed: <code>%s</code>", "⛔ Không được phép: <code>%s</code>") % tg(("%s: %s" % (d.get("tool_name"), tool_brief(d.get("tool_input") or {})))[:150])
             for d in denied[:3]]
+    if task:
+        out += ["", task_note(task, ok)]
     out += ["", L("👉 Reply to this message to go on.", "👉 Reply tin này để làm tiếp.")]
     if ok and tab:
         out.append(L("🖥 To see this turn on the computer: %s.", "🖥 Xem lượt này trên máy: %s.") % (
@@ -1965,6 +2147,8 @@ def cmd_say(a):
         e = w["sessions"].get(waiting_by_code(w, n)) or {}
     if remote_live(e):
         return cmd_answer(argparse.Namespace(target=target, text=said, pick=None))
+    if task_words(n, said):   # "run" / "drop" / "snooze 17h" to a due task's message: same as its buttons
+        return
     e, t = conversation_of(n)
     if not e:
         die(L("%s: no conversation is known for this code", "%s: không tìm thấy conversation của mã này") % code(n), status=3)
@@ -1987,7 +2171,12 @@ def cmd_say(a):
 
 def cmd_carry(a):
     n, said = parse_code(a.code), sys.stdin.read().strip()
+    new = a.new   # a task the user approved: one turn in a conversation of its own, not the one that recorded it
     e, t = conversation_of(n)
+    if new:
+        with store() as data:
+            t = next((x for x in data["tasks"] if x["id"] == n), None)
+        e = run_conversation(t) if t else {}
     key = wait = None
     ok, denied = False, []
     try:
@@ -1995,8 +2184,9 @@ def cmd_carry(a):
             subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         end = time.monotonic() + PHONE_BUSY_MIN * 60
         while not key:   # one turn at a time: the tab's own, then the messages sent before this one
-            e, t = conversation_of(n)   # again each time: the message before this one may have opened a new conversation
-            fresh = not e.get("transcript")
+            if not new:
+                e, t = conversation_of(n)   # again each time: the message before this one may have opened a new conversation
+            fresh = new or not e.get("transcript")
             if fresh or not working(e["session"]):
                 with wait_store(write=True) as w:
                     if not phone_run_of(w, code(n) if fresh else e["session"]):
@@ -2004,6 +2194,8 @@ def cmd_carry(a):
                         w.setdefault("runs", {})[key] = {"pid": os.getpid(), "said": said[:300], "since": now().isoformat()}
                         wait = w["sessions"].pop(e.get("session"), None)   # answered
                         break
+                    if new:
+                        raise RuntimeError(L("%s is already running", "%s đang chạy rồi") % code(n))
             if time.monotonic() > end:
                 raise RuntimeError(L("still working after %d minutes, your message was not sent",
                                      "sau %d phút conversation vẫn bận, lời của bạn chưa được chuyển") % PHONE_BUSY_MIN)
@@ -2011,12 +2203,20 @@ def cmd_carry(a):
         if fresh:
             e["session"] = str(uuid.uuid4())
         hook_log("phone %s session=%s %s: %s" % (code(n), e["session"][:8], "new" if fresh else "resume", said[:80]))
-        body, denied = phone_turn(n, e, t, said, fresh, key)
+        body, denied = phone_turn(n, e, t, said, fresh, key, new)
         ok = True
     except Exception as x:
         body = str(x) or repr(x)
     sid = e.get("session") or "?"
     e["session"] = sid
+    if new and key:   # this process ran the task: read it again (the run closed or snoozed it), the run is over
+        with store(write=True) as data:
+            t = next((x for x in data["tasks"] if x["id"] == n), t)
+            (t or {}).pop("phone_run", None)
+            if t and not ok and t["status"] == "running":   # it failed halfway: back to pending, still asked here ("run" again)
+                t.update(status="pending", phone_asked_at=now().isoformat())
+                t.pop("claimed", None)
+                log_event(t, "released", "run from the phone failed", session="")
     q, tab = ok and ask_text(body), live_process(sid)
     with wait_store(write=True) as w:
         unasked = (w["runs"].pop(key, None) or {}).get("allowed") if key else None
@@ -2032,12 +2232,12 @@ def cmd_carry(a):
             if q:   # waits again; the message below is its first reminder
                 w["sessions"][sid] = dict(rec, kind="question", text=q, reminded=[now().isoformat()], **{
                     ("about_task" if t["status"] in OPEN else "about_code") if t else "code_id": n})
-    sent, out = send([NOTIFY_CMD, "--html", phone_message(n, e, body, denied, ok, tab, unasked or ())])
+    sent, out = send([NOTIFY_CMD, "--html", phone_message(n, e, body, denied, ok, tab, unasked or (), t if new else None)])
     notify_log(now(), [n], [sid], sent, out, via="phone")
     hook_log("phone %s session=%s %s" % (code(n), sid[:8], "done" if ok else "failed: " + body[:200]))
 
 
-def phone_turn(n, e, t, said, fresh, key):
+def phone_turn(n, e, t, said, fresh, key, new=False):
     """One turn of the conversation in a claude of its own. Returns (reply, permission denials)."""
     cmd, cwd = claude_cmd(), e.get("cwd") if fresh else start_dir(e)
     if not cmd:
@@ -2052,7 +2252,7 @@ def phone_turn(n, e, t, said, fresh, key):
                        # the task's own bookkeeping needs no tap; the work itself still asks
                        (["--allowedTools=" + ",".join("Bash(/usr/bin/python3 %s %s)" % (SCRIPT, x % code(n))
                                                       for x in ("claim %s", "done %s:*"))] if t else []),
-                       input=phone_prompt(said, n, e, t, fresh), cwd=cwd, env=claude_env((live or {}).get("base") or e.get("config"), key),
+                       input=phone_prompt(said, n, e, t, fresh, new), cwd=cwd, env=claude_env((live or {}).get("base") or e.get("config"), key),
                        capture_output=True, text=True, timeout=PHONE_TURN_H * 3600)
     try:
         res = json.loads(r.stdout.strip().splitlines()[-1])
@@ -2176,8 +2376,9 @@ def cmd_hook(a):
     asked = {e["about_task"] for e in waits if e.get("about_task")}   # another conversation is asking about it
     with store(write=True) as data:
         due = due_list(data, ref)
-        fresh = [t for t in due if t["id"] not in asked and not offered_elsewhere(t, sid, ref)]
-        recent = [t for t in due if t not in fresh and t["id"] not in asked]   # asked: its wait line says it
+        phone = [t for t in due if phone_owned(t, ref)]   # the user decides these on their phone: no conversation asks
+        fresh = [t for t in due if t not in phone and t["id"] not in asked and not offered_elsewhere(t, sid, ref)]
+        recent = [t for t in due if t not in phone and t not in fresh and t["id"] not in asked]   # asked: its wait line says it
         upcoming = [t for t in open_list(data) if t["status"] == "pending" and parse_ts(t["due"]) > ref]
         for t in fresh:
             offers = t.setdefault("offers", {})
@@ -2186,15 +2387,14 @@ def cmd_hook(a):
                 del offers[s]
             log_event(t, "offered", session=sid)
     assign_wait_codes(waits[:5])   # the lines hook_text will show
-    hook_log("%s due=%d fresh=%d recent=%d waiting=%d" % (info, len(due), len(fresh), len(recent), len(waits)))
+    hook_log("%s due=%d fresh=%d recent=%d phone=%d waiting=%d" % (info, len(due), len(fresh), len(recent), len(phone), len(waits)))
     if waits:   # listed once: the reply that finishes the work uses it up (RELAY_USED)
         with wait_store(write=True) as w:
             w.setdefault("relays", {})[sid] = {"since": ref.isoformat(), "state": "told"}
-    if not due and not waits:
-        return
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
-                                             "additionalContext": hook_text(fresh, recent, upcoming, waits, ref)}},
-                     ensure_ascii=False))
+    text = hook_text(fresh, recent, upcoming, waits, ref) if (fresh or recent or waits) else ""
+    if text:   # tasks left to the phone add nothing here: this conversation goes on with its own work
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}},
+                         ensure_ascii=False))
 
 
 # ---------- main ----------
@@ -2299,7 +2499,8 @@ def main(argv=None):
     s = sub.add_parser("answer", help="answer an away-mode ask (run by the Telegram bot)")
     s.add_argument("target", help="AR12, or AR12.2 for question 2")
     g = s.add_mutually_exclusive_group(required=True)
-    g.add_argument("--pick", help="allow | all (a turn from the phone) | always | deny | option number | yes | no")
+    g.add_argument("--pick", help="allow | all (a turn from the phone) | always | deny | option number | yes | no; "
+                                  "a due task: run | drop | z1h | z3h | zmai (snooze 1 h / 3 h / tomorrow 9h)")
     g.add_argument("--text", help="a typed answer (permission: deny and pass the words on)")
     s.set_defaults(fn=cmd_answer)
 
@@ -2309,8 +2510,9 @@ def main(argv=None):
     s.add_argument("--replied", default="", help="text of the bot's message they replied to")
     s.set_defaults(fn=cmd_say)
 
-    s = sub.add_parser("carry", help="(started by say) run one turn of the conversation behind an AR code; the message on stdin")
+    s = sub.add_parser("carry", help="(started by say, or by Run on a due task) run one turn of the conversation behind an AR code; the message on stdin")
     s.add_argument("code")
+    s.add_argument("--new", action="store_true", help="a follow-up task the user approved: run it in a new conversation")
     s.set_defaults(fn=cmd_carry)
 
     a = p.parse_args(argv)

@@ -185,6 +185,7 @@ class Cli(unittest.TestCase):
                 self.assertEqual(self.run_main("setup", "--telegram")[0], 0)
                 self.assertEqual(calls, ["start", "serve"])
                 self.assertEqual((saved()["notify_cmd"], saved()["telegram_serve"]), (install.TELEGRAM, True))
+                self.assertEqual(saved()["task_approval"], "phone")   # its serve answers Run / Snooze / Drop
                 self.assertIn("✓ answers", self.run_main("status")[1])
                 calls.clear()                                      # a plain setup keeps both jobs
                 self.run_main("setup")
@@ -199,6 +200,7 @@ class Cli(unittest.TestCase):
                 self.assertEqual(calls, ["stop", "serve-stop"])
                 self.assertNotIn("notify_cmd", saved())
                 self.assertNotIn("telegram_serve", saved())
+                self.assertNotIn("task_approval", saved())
 
 
 class Update(unittest.TestCase):
@@ -1021,6 +1023,8 @@ with open(home + "/claude.jsonl", "a") as f:
     f.write(json.dumps({"argv": argv, "prompt": prompt, "cwd": os.getcwd(), "phone": os.environ.get("AGENT_REMINDER_PHONE"),
                         "nested": os.environ.get("CLAUDECODE")}) + "\\n")
 time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
+if os.environ.get("FAKE_RUN"):   # what the agent does for the task: claim / done
+    os.system(os.environ["FAKE_RUN"])
 reply = os.environ.get("FAKE_REPLY", "Sent.")
 if reply == "crash":
     sys.exit("boom")
@@ -1311,6 +1315,180 @@ class Phone(HookCase):
                          '<b>Done</b>\n<b>3</b> of <code>a&lt;b</code>\n<pre>ls **x**</pre>\n<a href="https://x.y/z">log</a>')
 
 
+class Approval(HookCase):
+    """task_approval "phone": a due task is pushed with Run / Snooze / Drop buttons, no conversation offers it, and
+    Run starts a conversation of its own that reports back."""
+
+    calls, waiting = Phone.calls, Phone.waiting
+
+    def setUp(self):
+        super().setUp()
+        cli = self.home / "claude"
+        cli.write_text(FAKE_CLAUDE)
+        cli.chmod(0o755)
+        (self.home / "config.json").write_text(json.dumps({"claude_cmd": str(cli)}))
+        self.env.update(CLAUDECODE="1", AGENT_REMINDER_TASK_APPROVAL="phone")
+        self.folder = self.home / "repo"
+        self.folder.mkdir()
+        self.script = str(SCRIPTS / "reminder.py")
+
+    def tearDown(self):
+        end = time.monotonic() + 10   # a carry writes its log lines after its last message: let it finish before the folder goes
+        log = self.home / "hook.log"
+        while time.monotonic() < end and log.exists():
+            text = log.read_text()
+            if len(re.findall(r"phone AR\d+ session=\S+ (?:done|failed)", text)) >= len(re.findall(r"phone AR\d+ session=\S+ (?:new|resume):", text)):
+                break
+            time.sleep(0.1)
+        super().tearDown()
+
+    def task(self, title="Re-check crashes"):
+        self.run_r("add", "--title", title, "--due", "now", "--run", "Count the crashes. Pass: 0.",
+                   "--context", "Released 3.2.0", "--cwd", str(self.folder))
+
+    def tasks(self):
+        return json.loads((self.home / "tasks.json").read_text())["tasks"]
+
+    def edit(self, n, **fields):
+        data = json.loads((self.home / "tasks.json").read_text())
+        data["tasks"][n].update(fields)
+        (self.home / "tasks.json").write_text(json.dumps(data))
+
+    def session_start(self):
+        return self.run_r("hook", stdin=json.dumps({"session_id": "dddd4444", "source": "startup"})).stdout
+
+    def agent_does(self, *steps):
+        """What the fake claude runs for the task, e.g. ("claim", "done AR1 --result OK") for an agent that finishes it."""
+        self.env["FAKE_RUN"] = " && ".join("%s %s %s" % (sys.executable, self.script, x) for x in steps)
+
+    def test_due_task_is_pushed_with_buttons_and_no_conversation_offers_it(self):
+        self.task()
+        self.assertIn("▶️ Run | 🗑 Drop", self.run_r("notify", "--dry-run").stdout)
+        self.assertEqual(self.tasks()[0].get("phone_asked_at"), None)          # a dry run marks nothing
+        self.run_r("notify")
+        (call,) = self.wait_sent(1)
+        self.assertEqual((call[0], call[2]), ("--html", "--buttons"))
+        self.assertIn("<b>AR1 · Re-check crashes</b>", call[1])
+        self.assertIn("Count the crashes. Pass: 0.", call[1])
+        rows = json.loads(call[3])
+        self.assertEqual([[b["callback_data"] for b in row] for row in rows],
+                         [["ar:AR1:run", "ar:AR1:drop"], ["ar:AR1:z1h", "ar:AR1:z3h", "ar:AR1:zmai"]])
+        self.assertTrue(self.tasks()[0]["phone_asked_at"] and self.tasks()[0]["notified_at"])
+        self.run_r("notify")
+        self.assertEqual(len((self.home / "sent.jsonl").read_text().splitlines()), 1)   # asked once
+        self.assertEqual(self.session_start(), "")                             # nothing in the conversation at the computer
+        self.env["AGENT_REMINDER_TASK_APPROVAL"] = ""                          # opted out: the old offer
+        self.assertIn("Follow-up tasks due (1)", self.session_start())
+
+    def test_sessions_offer_it_again_when_the_phone_does_not_answer(self):
+        self.task()
+        self.assertEqual(self.session_start(), "")                             # the push is on its way
+        long_ago = (datetime.now().astimezone() - timedelta(minutes=45)).isoformat(timespec="seconds")
+        self.edit(0, due=long_ago)                                             # never pushed (push failing): offered
+        self.assertIn("Follow-up tasks due (1)", self.session_start())
+        self.edit(0, phone_asked_at=(datetime.now().astimezone() - timedelta(minutes=30)).isoformat(timespec="seconds"))
+        self.assertEqual(self.session_start(), "")                             # asked, undecided
+        self.edit(0, phone_asked_at=(datetime.now().astimezone() - timedelta(hours=5)).isoformat(timespec="seconds"))
+        self.assertIn("Follow-up tasks due (1)", self.session_start())         # the bot may be down
+
+    def test_buttons_refused_sends_plain_text_and_keeps_the_offer(self):
+        refuse = self.home / "refuse.sh"
+        refuse.write_text('#!/bin/sh\nfor a in "$@"; do [ "$a" = "--buttons" ] && exit 1; done\nexec "%s" "$@"\n' % self.env["AGENT_REMINDER_NOTIFY_CMD"])
+        refuse.chmod(0o755)
+        self.env["AGENT_REMINDER_NOTIFY_CMD"] = str(refuse)
+        self.task()
+        self.run_r("notify")
+        (call,) = self.wait_sent(1)
+        self.assertEqual(len(call), 2)                                         # --html <text>, no buttons
+        self.assertIn("/done_AR1", call[1])
+        t = self.tasks()[0]
+        self.assertTrue(t["notified_at"] and not t.get("phone_asked_at"))
+        self.assertIn("Follow-up tasks due (1)", self.session_start())     # not asked on the phone: a conversation offers it
+
+    def test_run_opens_a_conversation_of_its_own_and_reports_back(self):
+        self.task()
+        self.run_r("notify")
+        self.agent_does("claim AR1", "done AR1 --result OK")
+        self.assertIn("a new conversation is running it", self.run_r("answer", "AR1", "--pick", "run").stdout)
+        result = self.wait_sent(2)[1][1]
+        (call,) = self.calls()
+        argv = call["argv"]
+        self.assertIn("--session-id", argv)
+        self.assertNotIn("--resume", argv)                                     # not the conversation that recorded it
+        self.assertEqual(argv[argv.index("--name") + 1], "Re-check crashes")
+        self.assertEqual(call["cwd"], os.path.realpath(self.folder))
+        self.assertEqual(call["phone"], "AR1")                                 # its Allow / Deny go to Telegram
+        self.assertIn("approved follow-up task AR1", call["prompt"])
+        self.assertIn("Count the crashes. Pass: 0.", call["prompt"])
+        self.assertNotIn("can no longer be opened", call["prompt"])
+        self.assertTrue(result.startswith("▶️ <b>AR1 (Re-check crashes)</b>"), result)
+        self.assertIn("ran the follow-up task", result)
+        self.assertIn("✅ The task is done.", result)
+        t = self.tasks()[0]
+        self.assertEqual(t["status"], "done")
+        self.assertNotIn("phone_run", t)
+        self.env.pop("FAKE_RUN")                                               # a reply to the result goes on in that conversation
+        self.run_r("say", "--text=AR1 and the second build?", "--replied=")
+        second = self.wait_sent(3) and self.calls()[1]["argv"]
+        self.assertEqual(second[second.index("--resume") + 1], argv[argv.index("--session-id") + 1])
+
+    def test_failed_run_goes_back_to_pending_and_can_be_run_again(self):
+        self.task()
+        self.run_r("notify")
+        self.agent_does("claim AR1")
+        self.env["FAKE_REPLY"] = "crash"
+        self.run_r("answer", "AR1", "--pick", "run")
+        result = self.wait_sent(2)[1][1]
+        self.assertIn("could not run the task", result)
+        self.assertIn("reply \"run\" to try again", result)
+        t = self.tasks()[0]
+        self.assertEqual(t["status"], "pending")
+        self.assertTrue(t["phone_asked_at"] and "claimed" not in t and "phone_run" not in t)
+        self.assertEqual(self.session_start(), "")                             # still the phone's
+        self.env["FAKE_REPLY"] = "Fine."
+        self.agent_does("claim AR1", "done AR1 --result OK")
+        self.run_r("say", "--text=chạy lại", "--replied=⏰ AR1 · Re-check crashes")
+        self.assertIn("ran the follow-up task", self.wait_sent(3)[2][1])
+
+    def test_run_twice_is_refused_while_it_runs(self):
+        self.task()
+        self.run_r("notify")
+        self.env["FAKE_SLEEP"] = "3"
+        self.run_r("answer", "AR1", "--pick", "run")
+        r = self.run_r("answer", "AR1", "--pick", "run", status=3)
+        self.assertIn("already running", r.stderr)
+        self.assertIn("approved it on their phone", self.run_r("open", "AR1", "--dry-run", status=2).stderr)   # nor in a tab
+        self.wait_sent(2)                                                      # the first run still reports
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_drop_and_snooze_buttons(self):
+        self.task("one")
+        self.task("two")
+        self.run_r("notify")
+        self.assertIn("snoozed until", self.run_r("answer", "AR1", "--pick", "z3h").stdout)
+        t = self.tasks()[0]
+        self.assertEqual(t["status"], "pending")
+        self.assertTrue(timedelta(hours=2, minutes=55) < datetime.fromisoformat(t["due"]) - datetime.now().astimezone() < timedelta(hours=3, minutes=1))
+        self.assertTrue("phone_asked_at" not in t and "notified_at" not in t)  # asked again when it is due
+        self.assertIn("→ cancelled", self.run_r("answer", "AR2", "--pick", "drop").stdout)
+        self.assertEqual(self.tasks()[1]["status"], "cancelled")
+        for pick in ("run", "drop", "z1h"):
+            r = self.run_r("answer", "AR2", "--pick", pick, status=3)          # too late: the bot removes the buttons
+            self.assertIn("already closed", r.stderr)
+
+    def test_words_in_a_reply_do_what_the_buttons_do(self):
+        for title in ("one", "two", "three"):
+            self.task(title)
+        self.run_r("notify")
+        self.assertIn("a new conversation is running it", self.run_r("say", "--text=chạy đi", "--replied=⏰ AR1 · one").stdout)
+        self.assertIn("→ cancelled", self.run_r("say", "--text=AR2 bỏ", "--replied=").stdout)
+        self.assertEqual(self.tasks()[1]["status"], "cancelled")
+        self.assertIn("snoozed", self.run_r("say", "--text=hoãn +2h", "--replied=⏰ AR3 · three").stdout)
+        self.assertEqual(self.tasks()[2]["status"], "pending")
+        self.assertNotIn("notified_at", self.tasks()[2])
+        self.wait_sent(4)
+
+
 class FakeTelegram:
     """A local stand-in for the Bot API (TELEGRAM_API points at it): records every call, answers from `reply`."""
 
@@ -1431,6 +1609,12 @@ class Telegram(unittest.TestCase):
         if replied:
             msg["reply_to_message"] = {"message_id": 5, "from": {"id": 1, "is_bot": True}, "text": replied}
         return {"update_id": 2, "message": msg}
+
+    def test_task_taps_reach_answer_whatever_the_pick(self):
+        ran, _ = self.handle(self.tap("ar:AR1:run"))
+        self.assertEqual(ran, [["answer", "AR1", "--pick", "run"]])
+        ran, _ = self.handle(self.tap("ar:AR1:zmai"))
+        self.assertEqual(ran, [["answer", "AR1", "--pick", "zmai"]])
 
     def test_tap_answers_and_leaves_only_the_pick(self):
         ran, sent = self.handle(self.tap("ar:AR1:allow"))
