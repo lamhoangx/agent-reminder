@@ -1063,6 +1063,12 @@ def cmd_track(a):
     elif ev == "PreToolUse" and d.get("tool_name") == "AskUserQuestion":
         inp = d.get("tool_input") or {}
         qs = [x for x in inp.get("questions") or [] if isinstance(x, dict)]
+        why = phone_task_box(qs)
+        if why:   # a session opened before the phone decided these tasks still holds the old instruction to ask
+            hook_log("track session=%s AskUserQuestion about tasks decided on the phone: denied" % sid[:8])
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": ev, "permissionDecision": "deny",
+                                                     "permissionDecisionReason": why}}, ensure_ascii=False))
+            return
         entry = {"kind": "question", "text": " | ".join(x.get("question") or "" for x in qs if x.get("question"))[:300]
                  or "choice question"}
         if qs:   # the reminder lists the options, so the phone shows what is to be picked
@@ -1257,6 +1263,30 @@ def phone_owned(t, ref):
     if asked:
         return ref - parse_ts(asked) < dt.timedelta(minutes=PHONE_WAIT_MIN)
     return not t.get("notified_at") and ref - parse_ts(t["due"]) < dt.timedelta(minutes=PHONE_GRACE_MIN)
+
+
+TASK_BOX = re.compile(r"\s*(?:task|việc|viec)?\s*%s(\d+)\b" % CODE_PREFIX, re.I)   # header "Task AR7", question "AR7 (name) …"
+
+
+def phone_task_box(qs):
+    """A choice box whose every question is about a task the user decides on their phone: the reason to refuse it, else
+    None. The start-of-session text that tells a conversation to ask is a snapshot: one opened before the phone took
+    these tasks over would ask anyway."""
+    codes = []
+    for x in qs:
+        m = TASK_BOX.match(str(x.get("question") or "")) or TASK_BOX.match(str(x.get("header") or ""))
+        if not m:
+            return None
+        codes.append(int(m.group(1)))
+    ref = now()
+    with store() as data:
+        owned = {t["id"]: t for t in data["tasks"] if phone_owned(t, ref)}
+    if not codes or not all(c in owned for c in codes):
+        return None
+    them = "it" if len(codes) == 1 else "them"
+    return ("%s: the user decides %s on their phone (Telegram buttons Run / Snooze / Drop), not here. Do not ask about %s in "
+            "this conversation, do not mention %s to the user, and go on with your own work. Only if the user's own message "
+            "asks about %s, answer in plain text." % (", ".join(task_label(owned[c]) for c in codes), them, them, them, them))
 
 
 def task_message(t, ref):

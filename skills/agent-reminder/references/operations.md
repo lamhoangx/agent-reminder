@@ -168,6 +168,10 @@ opens, before its prompt: seen 15/12 in VS Code) and then opens a tab whose firs
   2. The `SessionStart` hook leaves a task out of the block while `phone_owned()`: asked within the last `PHONE_WAIT_MIN` (240)
      minutes, or due less than `PHONE_GRACE_MIN` (30) minutes ago and not pushed yet. Past either limit (push failing, bot down)
      a conversation offers it again. A task of a repo with its own route is never the phone's.
+  2b. Conversations opened before the switch hold the old "ask when your work is done" text. `phone_task_box()` (in `track`, event
+     `PreToolUse` of `AskUserQuestion`) denies a choice box whose questions all start with `AR<n>` (or whose header is
+     `Task AR<n>` / `Việc AR<n>`) of a `phone_owned` task, with a reason telling the conversation to go on with its own work.
+     A box with any other question is asked as usual.
   3. The bot passes a tap on as `reminder.py answer AR7 --pick <pick>` (`task_pick()`; exit 3 = no longer open, so the bot removes
      the buttons). Snooze and Drop are `snooze_task()` / `close()`. Run is `approve_task()`: it marks `phone_run` on the task (a
      second tap while it runs exits 3) and starts `reminder.py carry AR7 --new` detached. That is a `claude -p --session-id <new>

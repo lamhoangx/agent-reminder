@@ -1380,6 +1380,26 @@ class Approval(HookCase):
         self.env["AGENT_REMINDER_TASK_APPROVAL"] = ""                          # opted out: the old offer
         self.assertIn("Follow-up tasks due (1)", self.session_start())
 
+    def box(self, *questions):
+        """What a conversation opened before the switch does when its work is done: asks about the tasks in a choice box."""
+        opts = [{"label": "Run in a new tab"}, {"label": "Snooze"}, {"label": "Drop"}]
+        p = self.start("PreToolUse", tool_name="AskUserQuestion", tool_input={"questions": [
+            {"question": q, "header": h, "multiSelect": False, "options": opts} for h, q in questions]})
+        return self.finish(p)
+
+    def test_a_choice_box_about_tasks_the_phone_decides_is_refused(self):
+        self.task("one")
+        self.task("two")
+        self.run_r("notify")
+        out = self.box(("Task AR1", "AR1 (Some conversation) one (late 3h): ready. What now?"), ("Task AR2", "AR2 two: What now?"))
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("on their phone", out["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertIsNone(self.box(("Task AR1", "AR1 one: What now?"), ("DB", "Which database?")))   # one that is not a task: asked
+        self.assertIsNone(self.box(("Task AR9", "AR9 something else: What now?")))                   # not a task of the phone
+        self.assertIsNone(self.box(("DB", "Which database?")))
+        self.env["AGENT_REMINDER_TASK_APPROVAL"] = ""
+        self.assertIsNone(self.box(("Task AR1", "AR1 one: What now?")))                              # opted out: the old box
+
     def test_sessions_offer_it_again_when_the_phone_does_not_answer(self):
         self.task()
         self.assertEqual(self.session_start(), "")                             # the push is on its way
