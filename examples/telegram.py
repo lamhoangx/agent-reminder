@@ -32,7 +32,7 @@ ALIVE_S = 120                                         # reads come at least ever
 API = os.environ.get("TELEGRAM_API", "https://api.telegram.org")   # tests point it at a local server
 TARGET = re.compile(r"\bAR\d+(?:\.\d+)?\b", re.I)    # a message or a reply showing one goes to `reminder.py say`
 NOT_ABOUT_AN_AR = 4                                    # its exit status when the words are for no code
-# the pick is not checked here: `reminder.py answer` knows allow, all, always, deny, yes, no, a number, and for a due task run, drop, z1h, z3h, zmai
+# the pick is not checked here: `reminder.py answer` knows allow, all, always, deny, yes, no, a number, and for a due task run, done, drop, z1h, z3h, zmai
 BUTTON = re.compile(r"ar:(AR\d+(?:\.\d+)?):([a-z0-9]+)", re.I)
 COMMANDS = [("away", "Send questions from Claude Code here, with buttons to answer"),
             ("back", "Ask in the terminal again"),

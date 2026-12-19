@@ -152,7 +152,7 @@ Reply to a message about an AR, or write its code yourself (`AR7 push it`). Away
 
 By default a due task is offered in the next conversation you open, which can interrupt what you are doing there. With `"task_approval": "phone"` in `config.json` (`setup --telegram` sets it) that never happens:
 
-1. When the task is due you get one message for it: what it will do, and the buttons **Run**, **Drop**, **1 hour**, **3 hours**, **Tomorrow 9h**. No conversation at your computer mentions it.
+1. When the task is due you get one message for it: what it will do, and the buttons **Run**, **Done**, **Drop**, **1 hour**, **3 hours**, **Tomorrow 9h**. No conversation at your computer mentions it.
 2. **Run** starts a new conversation in the folder where the task was recorded. It claims the task, does it and closes it. Permission requests go to your phone as in the section above, so approving the task does not approve a push or a deploy inside it.
 3. The result comes back under the task's code, with whether the task is done. Reply to it to go on in that conversation.
 

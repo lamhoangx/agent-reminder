@@ -151,7 +151,7 @@ Reply một tin có mã AR, hoặc tự gõ mã (`AR7 push đi`). Không cần b
 
 Mặc định việc tới hạn được đưa ra ở conversation tiếp theo bạn mở, có thể chen ngang việc bạn đang làm. Đặt `"task_approval": "phone"` trong `config.json` (`setup --telegram` tự đặt) thì không còn chen ngang:
 
-1. Việc tới giờ thì bạn nhận một tin riêng cho nó: nó sẽ làm gì, kèm nút **Chạy**, **Bỏ**, **1 giờ**, **3 giờ**, **Mai 9h**. Conversation trên máy không nhắc tới nó.
+1. Việc tới giờ thì bạn nhận một tin riêng cho nó: nó sẽ làm gì, kèm nút **Chạy**, **Xong**, **Bỏ**, **1 giờ**, **3 giờ**, **Mai 9h**. Conversation trên máy không nhắc tới nó.
 2. **Chạy** mở một conversation mới trong thư mục nơi việc được ghi. Nó nhận việc, làm và đóng việc. Xin quyền vẫn gửi về điện thoại như mục trên, nên duyệt việc không có nghĩa là duyệt luôn push hay deploy nằm trong đó.
 3. Kết quả về lại dưới mã của việc, kèm việc đã xong chưa. Reply tin đó để làm tiếp trong conversation ấy.
 

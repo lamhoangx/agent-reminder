@@ -145,6 +145,14 @@ opens, before its prompt: seen 15/12 in VS Code) and then opens a tab whose firs
   before: 15 min, 1 h, 4 h until 14/12, then 10 min, 1 h, 4 h, then 5 min, 1 h, 4 h); two reminders at least
   `REMIND_GAP_MIN` (10) minutes apart, the shortest step (it was 30, which would push 15 and 45 to 35 and 65); at most 3
   times. notify runs every 5 minutes, so each reminder arrives up to 5 minutes after its mark.
+- `"remind_after_min": [10, 60]` in `config.json` replaces those steps on one machine (`remind_after()`); a value that
+  is not a list of positive numbers keeps the default. Fewer and later steps mean fewer messages. Measured
+  11-19/12/2026 (504 waits): 72% were answered within 5 minutes; 5/15/45 made 209 reminders, 10/60 would have made
+  93, 15/120 would have made 59.
+- The message is short on purpose (19/12/2026, the user found the reminders long and dense): a first reminder is 3
+  lines (code and name; one line with repo, kind, how long and the `/done_AR…` link; the question), a repeat is one
+  line under "Still waiting" without the question, names are cut to 48 characters (`NAME_MAX`). Every item keeps
+  its `/done_AR…` link: a reply to the message is matched to the item by it.
 - Merging: a notify run that already has a message going to a channel (the default channel or a route) also takes that
   channel's conversations close to their next reminder: next reminder ≤ `PULL_AHEAD_MIN` (10) minutes away, waiting ≥
   `PULL_FLOOR_MIN` (5) minutes, the 10-minute spacing still holds. The floor equals the first reminder, so a first reminder
@@ -162,7 +170,7 @@ opens, before its prompt: seen 15/12 in VS Code) and then opens a tab whose firs
   an AskUserQuestion about opening a new tab). `"task_approval": "phone"` in `config.json` (or `AGENT_REMINDER_TASK_APPROVAL=phone`;
   `setup --telegram` sets it, `setup --no-telegram` removes it; with your own `notify_cmd` you set it by hand) changes three things:
   1. `notify` sends one message per due task (up to `PHONE_PER_RUN` = 8 per run) with what it will do, the last precheck, and the
-     buttons Run / Drop / 1 h / 3 h / Tomorrow 9h (`callback_data` `ar:AR7:run|drop|z1h|z3h|zmai`, built by `task_message()`).
+     buttons Run / Done / Drop / 1 h / 3 h / Tomorrow 9h (`callback_data` `ar:AR7:run|done|drop|z1h|z3h|zmai`, built by `task_message()`).
      `notify_cmd` gets `--buttons <inline_keyboard JSON>` and must exit non-zero when it cannot show them: that task then goes
      out as the plain message and is offered in a conversation as before. A sent task gets `phone_asked_at`.
   2. The `SessionStart` hook leaves a task out of the block while `phone_owned()`: asked within the last `PHONE_WAIT_MIN` (240)

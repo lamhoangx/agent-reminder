@@ -640,7 +640,7 @@ class Codes(unittest.TestCase):
         Routes.wait_old(self, "bbbb2222", "Có làm lại AR1 không?")                    # second conversation, same old code
         tg_out = self.run_r("notify", "--dry-run").stdout
         self.assertEqual(tg_out.count("<b>AR1 ("), 1, tg_out)                         # one line for the code
-        self.assertIn("Stop reminding: tap /done_AR1", tg_out)                        # not 'Task AR1 finished'
+        self.assertIn("· stop /done_AR1", tg_out)                                     # not 'task done'
         self.assertIn("Stopped reminding 2 conversation(s)", self.run_r("waiting", "--clear", "AR1").stdout)
         Routes.wait_old(self, "cccc3333", "AR1 chạy lại hay bỏ?")
         out = self.run_r("done", "AR1", "--result", "đã trả lời").stdout              # the /done_AR1 tap
@@ -684,7 +684,7 @@ class Codes(unittest.TestCase):
         self.assertFalse(t.get("offers"))
         tg_out = self.run_r("notify", "--dry-run").stdout
         self.assertEqual(tg_out.count("<b>AR1 ("), 1, tg_out)
-        self.assertIn("Task AR1 finished: tap /done_AR1", tg_out)
+        self.assertIn("· task done /done_AR1", tg_out)
         self.assertNotIn("Follow-up tasks due", tg_out)
 
     def test_message_going_out_takes_waits_close_to_due(self):
@@ -728,7 +728,69 @@ class Codes(unittest.TestCase):
         out = self.run_r("notify", "--dry-run").stdout
         self.assertIn("<blockquote>Which database?\n1. Postgres\n2. SQLite &lt;file&gt;</blockquote>", out)
         self.assertIn("<blockquote>Which extras? <i>(pick one or more)</i>\n1. Auth\n2. Cache</blockquote>", out)
-        self.assertIn("asking you a question", out)
+        self.assertIn("· asks you ·", out)
+
+    def wait_min(self, sid, mins, reminded_min=(), **more):
+        self.ask(sid, "Chọn A hay B?")
+        p = Path(self.tmp.name, "waiting.json")
+        w = json.loads(p.read_text())
+        ago = lambda m: (datetime.now().astimezone() - timedelta(minutes=m)).isoformat(timespec="seconds")
+        w["sessions"][sid].update(since=ago(mins), reminded=[ago(m) for m in reminded_min], **more)
+        p.write_text(json.dumps(w))
+
+    def test_reminder_message_is_short(self):
+        """19/12: the reminders were long and dense. A first reminder takes 3 lines; a repeat one line, without the
+        question (it is in the earlier message); a long conversation name is cut."""
+        self.wait_min("first111", 6, title="N" * 150)
+        self.wait_min("again222", 46, reminded_min=(40, 30))
+        out = self.run_r("notify", "--dry-run").stdout
+        first, again = out.split("⏳ <b>Still waiting</b> (1)")
+        self.assertIn("⏳ <b>Waiting for your answer</b> (1)", first)
+        self.assertIn("💬 <b>AR? (%s…)</b>" % ("N" * 47), first)
+        self.assertIn("· asks you · 6 minutes · stop /done_AR?\n<blockquote>Chọn A hay B?</blockquote>", first)
+        self.assertNotIn("blockquote", again)
+        self.assertIn("· 46 minutes · last reminder · stop /done_AR?", again)
+        self.assertLessEqual(len(out.strip().splitlines()), 10)
+
+    def test_reminder_steps_come_from_the_config(self):
+        """config.json "remind_after_min": fewer, later reminders on one machine; a wrong value keeps the default."""
+        cfg = Path(self.tmp.name, "config.json")
+        cfg.write_text(json.dumps({"remind_after_min": [60, 10]}))
+        self.wait_min("young111", 6)                                                  # the default would remind at 5
+        self.assertEqual(self.run_r("notify", "--dry-run").stdout, "")
+        self.wait_min("young111", 11)
+        self.assertIn("Waiting for your answer", self.run_r("notify", "--dry-run").stdout)
+        self.wait_min("young111", 61, reminded_min=(50,))                             # the second is the last one
+        self.assertIn("· last reminder ·", self.run_r("notify", "--dry-run").stdout)
+        self.wait_min("young111", 200, reminded_min=(190, 140))
+        self.assertEqual(self.run_r("notify", "--dry-run").stdout, "")                # no third
+        cfg.write_text(json.dumps({"remind_after_min": "soon"}))
+        self.wait_min("young111", 6)
+        self.assertIn("Waiting for your answer", self.run_r("notify", "--dry-run").stdout)
+
+    def test_done_of_an_answered_conversation_is_not_an_error(self):
+        """The tap on /done_AR1 of an old reminder, after the question was answered at the computer: 10 error lines
+        in 8 days ("no task AR1")."""
+        self.wait_min("gone1111", 6)
+        self.run_r("notify")                                                          # the reminder gives it AR1
+        self.run_r("track", stdin=json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "gone1111",
+                                              "cwd": self.tmp.name, "prompt": "A"}))
+        self.assertIn("AR1 (Conversation gone1111): already answered", self.run_r("done", "AR1", "--result", "ok").stdout)
+        self.assertEqual(self.run_r("done", "AR9", "--result", "ok", ok=False).returncode, 2)           # a code nobody was given
+
+    def test_done_button_and_several_done_in_one_message(self):
+        for title in ("một", "hai", "ba"):
+            self.run_r("add", "--title", title, "--due", "now", "--run", "x")
+        self.assertIn("→ done: một", self.run_r("answer", "AR1", "--pick", "done").stdout)      # the ✅ Done button
+        out = self.run_r("say", "--text=AR2 done\nar3 xong.", "--replied=").stdout
+        self.assertIn("→ done: hai", out)
+        self.assertIn("→ done: ba", out)
+        tasks = json.loads(Path(self.tmp.name, "tasks.json").read_text())["tasks"]
+        self.assertEqual([t["status"] for t in tasks], ["done"] * 3)
+        rem = load("reminder")
+        for text in ("AR2 done maybe", "done", "AR2", "AR2.1 done", "is AR2 done"):   # anything else stays a message
+            self.assertIsNone(rem.DONE_SAID.fullmatch(text), text)
+        self.assertEqual(rem.md_html("Xong.\n- một\n* hai"), "Xong.\n• một\n• hai")
 
     def test_permission_notification_is_still_tracked(self):
         self.run_r("track", stdin=json.dumps({"hook_event_name": "Notification", "session_id": "eeee5555",
@@ -751,7 +813,7 @@ class Codes(unittest.TestCase):
             f.write(json.dumps({"type": "custom-title", "customTitle": "Login crash 3.2.0"}) + "\n")
         self.assertTrue(self.run_r("list").stdout.startswith("AR1 (Login crash 3.2.0) re-check crashes (due "))
         self.assertEqual(json.loads(self.run_r("show", "AR1", "--json").stdout)[0]["conversation"], "Login crash 3.2.0")
-        self.assertIn("<b>AR1 (Login crash 3.2.0) · re-check crashes</b>", self.run_r("notify", "--dry-run").stdout)
+        self.assertIn("<b>AR1 (Login crash 3.2.0)</b> · re-check crashes", self.run_r("notify", "--dry-run").stdout)
         self.assertIn("AR1 (Login crash 3.2.0) snoozed until", self.run_r("snooze", "AR1", "--due", "+1h").stdout)
         self.assertIn("AR1 (Login crash 3.2.0) → done: re-check crashes", self.run_r("done", "AR1", "--result", "0").stdout)
 
@@ -763,7 +825,7 @@ class Codes(unittest.TestCase):
     def test_telegram_message_has_tappable_done(self):
         self.run_r("add", "--title", "đến hạn", "--due", "now", "--run", "x")
         out = self.run_r("notify", "--dry-run").stdout
-        self.assertIn("<b>AR1 · đến hạn</b>", out)
+        self.assertIn("<b>AR1</b> · đến hạn", out)
         self.assertIn("/done_AR1", out)
 
 
@@ -1118,6 +1180,11 @@ class Phone(HookCase):
         two = "⏳ …\n💬 AR1 (a)\n/done_AR1\n💬 AR2 (b)\n/done_AR2"
         self.assertEqual(rem.said_target("like AR5", self.REMINDER), "AR1")       # the message replied to decides
         self.assertEqual(rem.said_target("ar2: yes", two), "AR2")
+        short = "⏳ Waiting for your answer (1)\n\n💬 AR1 (Weekly report)\n• repo · asks you · 6 minutes · stop /done_AR1\nAR9 later?"
+        self.assertEqual(rem.said_target("ok", short), "AR1")                     # the short form of 19/12
+        self.assertEqual(rem.said_target("ar2 ok", "⏳ Still waiting (2)\n• AR1 (a) · 1 hour · stop /done_AR1\n"
+                                                   "• AR2 (b) · 20 minutes · stop /done_AR2"), "AR2")
+        self.assertEqual(rem.said_target("run", "⏰ AR4 (Weekly report)\n• Re-check crashes\n• repo · due 09:00 today"), "AR4")
         self.assertEqual(rem.said_target("2", "❓ AR3.2 (x) · asks you"), "AR3.2")
         self.assertIsNone(rem.said_target("what is this", "Today 14:00 - AR7 check crashes\n15:00 - AR8 x"))
         self.assertIsNone(rem.said_target("see /done_AR7", ""))
@@ -1363,16 +1430,16 @@ class Approval(HookCase):
 
     def test_due_task_is_pushed_with_buttons_and_no_conversation_offers_it(self):
         self.task()
-        self.assertIn("▶️ Run | 🗑 Drop", self.run_r("notify", "--dry-run").stdout)
+        self.assertIn("▶️ Run | ✅ Done | 🗑 Drop", self.run_r("notify", "--dry-run").stdout)
         self.assertEqual(self.tasks()[0].get("phone_asked_at"), None)          # a dry run marks nothing
         self.run_r("notify")
         (call,) = self.wait_sent(1)
         self.assertEqual((call[0], call[2]), ("--html", "--buttons"))
-        self.assertIn("<b>AR1 · Re-check crashes</b>", call[1])
+        self.assertIn("⏰ <b>AR1</b>\n• Re-check crashes\n", call[1])
         self.assertIn("Count the crashes. Pass: 0.", call[1])
         rows = json.loads(call[3])
         self.assertEqual([[b["callback_data"] for b in row] for row in rows],
-                         [["ar:AR1:run", "ar:AR1:drop"], ["ar:AR1:z1h", "ar:AR1:z3h", "ar:AR1:zmai"]])
+                         [["ar:AR1:run", "ar:AR1:done", "ar:AR1:drop"], ["ar:AR1:z1h", "ar:AR1:z3h", "ar:AR1:zmai"]])
         self.assertTrue(self.tasks()[0]["phone_asked_at"] and self.tasks()[0]["notified_at"])
         self.run_r("notify")
         self.assertEqual(len((self.home / "sent.jsonl").read_text().splitlines()), 1)   # asked once

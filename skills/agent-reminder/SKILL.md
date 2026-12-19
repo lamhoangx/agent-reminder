@@ -20,7 +20,7 @@ new tab:   /agent-reminder run AR7     → claim → do it → done
 ```
 With `"task_approval": "phone"` in config.json (`setup --telegram` sets it; for your own notify command you set it, and the command must accept `--buttons`) a due task never reaches a conversation at the computer:
 ```
-15:00, launchd   → one Telegram message per due task: what it will do + [Run] [Drop] [1 h] [3 h] [Tomorrow 9h]
+15:00, launchd   → one Telegram message per due task: what it will do + [Run] [Done] [Drop] [1 h] [3 h] [Tomorrow 9h]
 tap Run          → a new conversation (claude -p, in the task's folder) claims it, does it, closes it
                    its Allow / Deny requests and its result come to Telegram under AR7; a reply there goes on in it
 ```

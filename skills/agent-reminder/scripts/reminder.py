@@ -23,6 +23,7 @@ import difflib
 import fcntl
 import glob
 import html
+import io
 import json
 import os
 import re
@@ -553,6 +554,12 @@ def close(a, status, ev):
                 print(L("%s → stopped reminding this conversation (%s).", "%s → thôi nhắc conversation này (%s).")
                       % (wait_label(e), e.get("repo") or "?"))
                 return
+            was = (w.get("codes") or {}).get(str(tid))
+            if was:   # a conversation answered since its reminder: the tap on /done_AR… asks for what already holds.
+                # It was an error line ("no task AR141"): 10 of the 254 messages the user got in 8 days (19/12/2026).
+                print(L("%s: already answered, no more reminders.", "%s: đã trả lời rồi, không còn nhắc.")
+                      % ("%s (%s)" % (code(tid), conv_name(was)) if was.get("title") or was.get("session") else code(tid)))
+                return
         t = find(data, a.id)
         asking = drop_task_waits(tid, ev, text)   # the task is settled: its question is moot
         if t["status"] not in OPEN:
@@ -653,18 +660,18 @@ def cmd_where(a):
 
 WAITING = os.path.join(HOME, "waiting.json")
 REMIND_AFTER_MIN = (5, 15, 45)   # reminders 1, 2, 3, in minutes since the session started waiting (user 15/12/2026; was 10, 60, 240)
+# The default; config.json "remind_after_min" replaces it on one machine: see remind_after().
 # Two reminders of one wait at least this far apart, so a Mac waking from sleep does not send all three at once:
 # the shortest step of REMIND_AFTER_MIN (it was 30 for 60 and 240, which would push 15 and 45 to 35 and 65).
 REMIND_GAP_MIN = 10
 # A message already going out to a channel also takes the waits of that channel whose next reminder is at most
-# PULL_AHEAD_MIN away, never one younger than PULL_FLOOR_MIN: the floor equals the first reminder, so a first
+# PULL_AHEAD_MIN away, never one younger than the first reminder (the floor), so a first
 # reminder never comes early; later ones at most 10 minutes (15 with reminders at 60 and 240; with 45 that would
 # bring the third to minute 30). 13/12/2026 four conversations waiting made 8 messages in 75 minutes, one
 # conversation each; hook.log replayed with pulling: 5 messages, the same 11 reminders. A floor of 10 (first
 # reminder 15) merged more but reminded 2 waits the user answered a minute later; the floor stays at the first
 # reminder (it was 12 for 15, 7 for 10) instead of 2, which would remind questions 2 minutes old.
-PULL_AHEAD_MIN = 10
-PULL_FLOOR_MIN = 5
+PULL_AHEAD_MIN = 10   # the floor is the first step of remind_after() (5 by default)
 WAITING_DROP_H = 48
 CODES_KEEP_D = 30    # a Telegram message this old can still be replied to (waiting.json "codes")
 ASK_WORDS = re.compile(  # phrases asking the user to decide, without a "?" (Vietnamese and English)
@@ -1190,6 +1197,29 @@ def L(en, vi):
     return vi if LANG == "vi" else en
 
 
+def remind_after():
+    """Minutes at which one wait is reminded: config.json "remind_after_min" (e.g. [10, 60]), else REMIND_AFTER_MIN.
+    Fewer and later steps mean fewer messages. 8 days of hook.log (11-19/12/2026, 504 waits): 72% were answered
+    within 5 minutes; (5, 15, 45) made 209 reminders, [10, 60] would have made 93, [15, 120] 59."""
+    v = load_config().get("remind_after_min")
+    if isinstance(v, list) and v and all(isinstance(x, (int, float)) and not isinstance(x, bool) and x > 0 for x in v):
+        return tuple(sorted(v))
+    return REMIND_AFTER_MIN
+
+
+# What reaches the phone is short on purpose (user 19/12/2026: "long, rambling, dense"): a conversation name ran to
+# 150 characters and pushed the question off the screen.
+NAME_MAX = 48     # a conversation name in a Telegram message
+TITLE_MAX = 110   # a task title
+QUOTE_MAX = 240   # a question, or what a task runs, quoted in a message
+
+
+def cut(s, n):
+    """s on one line, at most n characters, ending in … when cut."""
+    s = " ".join(str(s or "").split())
+    return s if len(s) <= n else s[:n - 1].rstrip() + "…"
+
+
 NOTIFY_CMD = os.path.expanduser(os.environ.get("AGENT_REMINDER_NOTIFY_CMD") or load_config().get("notify_cmd") or "")
 # Per-repo channel (e.g. the repo's own bot):
 # [{"name": "repo-x", "cwd": "/abs/repo", "cmd": ["/usr/bin/python3", "/abs/repo/bin/remind.py"], "waits": true}].
@@ -1246,7 +1276,7 @@ PHONE_GRACE_MIN = 30   # a due task the push has not reached yet: sessions leave
 PHONE_WAIT_MIN = 240   # asked on the phone and undecided for this long (bot down?): sessions offer it again
 PHONE_PER_RUN = 8      # messages with buttons per `notify` run; the rest follows 5 minutes later
 TASK_SNOOZE = {"z1h": "+1h", "z3h": "+3h", "zmai": "tomorrow 9h"}
-TASK_PICKS = ("run", "drop") + tuple(TASK_SNOOZE)
+TASK_PICKS = ("run", "done", "drop") + tuple(TASK_SNOOZE)
 
 
 def task_approval():
@@ -1293,19 +1323,18 @@ def task_message(t, ref):
     """A due task as one Telegram message (HTML) with its buttons: callback data ar:<code>:<pick>."""
     c, o = code(t["id"]), t.get("origin") or {}
     run, chk = " ".join((t.get("run") or "").split()), t.get("last_check")
-    out = ["⏰ <b>%s · %s</b>" % (tg(task_label(t, titled=True)), tg(t["title"])),
+    # No line that explains the buttons: their labels do (Run = a new conversation does it, the result comes back
+    # here), and Done replaces the /done_AR… link the user had to tap or type (27 of their 49 messages in 8 days).
+    out = ["⏰ <b>%s</b>" % tg_label(c, task_conv(t)),
+           "• %s" % tg(cut(t["title"], TITLE_MAX)),
            L("• <code>%s</code> · due %s · %s", "• <code>%s</code> · hẹn %s · %s") % (
                tg(o.get("repo") or os.path.basename(o.get("cwd") or "") or "?"), tg_when(t["due"], ref), late_words(t, ref).lower())]
     if run:
-        out.append("<blockquote>%s</blockquote>" % tg(run[:400] + ("…" if len(run) > 400 else "")))
+        out.append("<blockquote expandable>%s</blockquote>" % tg(cut(run, QUOTE_MAX)))
     if chk and chk.get("text"):
-        out.append(L("• Last check: %s", "• Kiểm lần cuối: %s") % tg(" ".join(chk["text"].split())[:200]))
-    out.append(L("👉 Tap <b>Run</b>: a new conversation does it and the result comes back here. Or Snooze / Drop. "
-                 "Already finished: /done_%s",
-                 "👉 Bấm <b>Chạy</b>: mở conversation mới làm việc này, kết quả gửi về đây. Hoặc Hoãn / Bỏ. "
-                 "Đã xong rồi: /done_%s") % c)
+        out.append(L("• Last check: %s", "• Kiểm lần cuối: %s") % tg(cut(chk["text"], 120)))
     btn = lambda text, pick: {"text": text, "callback_data": "ar:%s:%s" % (c, pick)}
-    return "\n".join(out), [[btn(L("▶️ Run", "▶️ Chạy"), "run"), btn(L("🗑 Drop", "🗑 Bỏ"), "drop")],
+    return "\n".join(out), [[btn(L("▶️ Run", "▶️ Chạy"), "run"), btn(L("✅ Done", "✅ Xong"), "done"), btn(L("🗑 Drop", "🗑 Bỏ"), "drop")],
                             [btn(L("⏰ 1 hour", "⏰ 1 giờ"), "z1h"), btn(L("⏰ 3 hours", "⏰ 3 giờ"), "z3h"),
                              btn(L("⏰ Tomorrow 9h", "⏰ Mai 9h"), "zmai")]]
 
@@ -1332,70 +1361,81 @@ def tg_when(ts, ref):
     return s
 
 
+def tg_label(c, name):
+    """"AR7 (conversation name)" for a Telegram message: the name cut to NAME_MAX; a bare code when there is none."""
+    return "%s (%s)" % (c, tg(cut(name, NAME_MAX))) if name else c
+
+
 def tg_message(waits, tasks, ref):
-    """Telegram message (HTML): bold header with a count, one block per item
-    (bold name, • info lines, question in a blockquote), a blank line between blocks,
-    a 👉 action line at the end of each part."""
+    """Telegram message (HTML), short on purpose: one fact per line, nothing said twice.
+    A conversation reminded for the first time: 3 lines (bold code and name; one • line: repo, kind, how long, the
+    stop link; the question in a blockquote). One reminded before: a single • line under "Still waiting", without the
+    question (it is in the earlier message). A due task: 2 lines. Every item keeps its /done_AR… link: the tap closes
+    it, and a reply to the message is matched to the item by it (DONE_LINK). One 👉 line ends each part."""
     out = []
-    if waits:
-        out.append("⏳ <b>%s</b> (%d)" % (L("Conversations waiting for your answer", "Conversation đang chờ bạn trả lời"), len(waits)))
-        for e in waits[:8]:
-            kind = L("asking permission to run a command", "xin quyền chạy lệnh") if e.get("kind") == "permission" else \
-                L("asking you a question", "đang hỏi bạn")
+    shown = waits[:8]
+    first, again = [e for e in shown if not e.get("reminded")], [e for e in shown if e.get("reminded")]
+    waited = lambda e: span_words(ref - parse_ts(e["since"]))
+    stop = lambda e, c: (L("task done", "việc xong") if e.get("about_task") else L("stop", "thôi nhắc")) + " /done_%s" % c
+    if first:
+        out.append("⏳ <b>%s</b> (%d)" % (L("Waiting for your answer", "Đang chờ bạn trả lời"), len(first)))
+        for e in first:
             c = wait_code(e) or "AR?"   # AR? only in notify --dry-run (no codes issued)
+            kind = L("asks permission", "xin quyền") if e.get("kind") == "permission" else L("asks you", "hỏi bạn")
             out += ["",
-                    "💬 <b>%s (%s)</b>" % (c, tg(conv_name(e))),
-                    "• <code>%s</code> · %s" % (tg(e.get("repo") or "?"), kind),
-                    L("• Waiting %s · reminder %d/%d", "• Đã chờ %s · nhắc lần %d/%d") % (
-                        span_words(ref - parse_ts(e["since"])), len(e.get("reminded") or []) + 1, len(REMIND_AFTER_MIN)),
-                    wait_quote(e),
-                    L("• Task %s finished: tap /done_%s", "• Việc %s đã xong: bấm /done_%s") % (c, c) if e.get("about_task")
-                    else L("• Stop reminding: tap /done_%s", "• Thôi nhắc: bấm /done_%s") % c]
-        if len(waits) > 8:
-            out += ["", L("<i>… and %d more conversation(s).</i>", "<i>… và %d conversation nữa.</i>") % (len(waits) - 8)]
-        out += ["", L("👉 Reply to this message: Claude goes on with your answer.",
-                      "👉 Reply tin này: Claude làm tiếp với câu trả lời của bạn.") if len(waits) == 1 else
-                L("👉 Reply starting with the code (<code>%s your answer</code>): Claude goes on with it.",
-                  "👉 Reply, ghi mã ở đầu (<code>%s câu trả lời</code>): Claude làm tiếp.") % (wait_code(waits[0]) or "AR?")]
+                    "💬 <b>%s</b>" % tg_label(c, conv_name(e)),
+                    "• <code>%s</code> · %s · %s · %s" % (tg(e.get("repo") or "?"), kind, waited(e), stop(e, c)),
+                    wait_quote(e)]
+    if again:
+        if out:
+            out.append("")
+        last = len(remind_after())
+        out.append("⏳ <b>%s</b> (%d)" % (L("Still waiting", "Vẫn đang chờ"), len(again)))
+        out += ["• <b>%s</b> · %s%s · %s" % (
+            tg_label(wait_code(e) or "AR?", conv_name(e)), waited(e),
+            L(" · last reminder", " · nhắc lần cuối") if len(e["reminded"]) + 1 >= last else "", stop(e, wait_code(e) or "AR?"))
+            for e in again]
+    if len(waits) > 8:
+        out += ["", L("<i>… and %d more conversation(s).</i>", "<i>… và %d conversation nữa.</i>") % (len(waits) - 8)]
+    if waits:
+        out += ["", L("👉 Reply to this message to answer.", "👉 Reply tin này để trả lời.") if len(waits) == 1 else
+                L("👉 Reply starting with the code: <code>%s your answer</code>",
+                  "👉 Reply, ghi mã ở đầu: <code>%s câu trả lời</code>") % (wait_code((first or again)[0]) or "AR?")]
     if tasks:
         if out:
             out += ["", ""]
         out.append("⏰ <b>%s</b> (%d)" % (L("Follow-up tasks due", "Việc hẹn đã tới giờ"), len(tasks)))
         for t in tasks[:8]:
-            o = t.get("origin") or {}
+            o, c = t.get("origin") or {}, code(t["id"])
             out += ["",
-                    "<b>%s · %s</b>" % (tg(task_label(t, titled=True)), tg(t["title"])),
-                    L("• <code>%s</code> · due %s", "• <code>%s</code> · hẹn %s") % (
-                        tg(o.get("repo") or os.path.basename(o.get("cwd") or "") or "?"), tg_when(t["due"], ref)),
-                    "• %s" % late_words(t, ref),
-                    L("• Finished: tap /done_%s", "• Đã xong: bấm /done_%s") % code(t["id"])]
+                    "<b>%s</b> · %s" % (tg_label(c, task_conv(t)), tg(cut(t["title"], TITLE_MAX))),
+                    L("• <code>%s</code> · due %s · %s · done /done_%s", "• <code>%s</code> · hẹn %s · %s · xong /done_%s") % (
+                        tg(o.get("repo") or os.path.basename(o.get("cwd") or "") or "?"), tg_when(t["due"], ref),
+                        late_words(t, ref).lower(), c)]
         if len(tasks) > 8:
             out += ["", L("<i>… and %d more task(s).</i>", "<i>… và %d việc nữa.</i>") % (len(tasks) - 8)]
-        out += ["", L("👉 Open a Claude Code conversation to approve <b>Run / Snooze / Drop</b>, "
-                      "or reply here with what to do. Report it done from anywhere by code: <code>/done AR…</code> here, "
-                      "or \"AR… done\" in any conversation.",
-                      "👉 Reply tin này để bảo Claude làm (nhiều việc thì ghi mã ở đầu), hoặc mở Claude Code để duyệt "
-                      "<b>Run / Snooze / Drop</b>. Xong rồi thì gõ <code>/done AR…</code> ở đây.")]
+        out += ["", L("👉 Reply with what to do (code first), or approve Run / Snooze / Drop in Claude Code.",
+                      "👉 Reply để bảo Claude làm (ghi mã ở đầu), hoặc duyệt Run / Snooze / Drop trong Claude Code.")]
     return "\n".join(out)
 
 
 def wait_quote(e):
-    """The question in a blockquote; a choice box gets one per question, its options numbered below it."""
+    """The question in a blockquote, cut to QUOTE_MAX; a choice box gets one per question, its options numbered below it."""
     if not e.get("choices"):
-        return "<blockquote>%s</blockquote>" % tg(e.get("text") or L("(question unknown)", "(không rõ câu hỏi)"))
+        return "<blockquote>%s</blockquote>" % tg(cut(e.get("text"), QUOTE_MAX) or L("(question unknown)", "(không rõ câu hỏi)"))
     return "\n".join("<blockquote>%s</blockquote>" % "\n".join(
-        [tg(c.get("q") or "(question)") + (L(" <i>(pick one or more)</i>", " <i>(chọn một hoặc nhiều)</i>") if c.get("multi") else "")]
-        + ["%d. %s" % (i, tg(o)) for i, o in enumerate(c.get("options") or [], 1)]) for c in e["choices"])
+        [tg(cut(c.get("q"), QUOTE_MAX) or "(question)") + (L(" <i>(pick one or more)</i>", " <i>(chọn một hoặc nhiều)</i>") if c.get("multi") else "")]
+        + ["%d. %s" % (i, tg(cut(o, 80))) for i, o in enumerate(c.get("options") or [], 1)]) for c in e["choices"])
 
 
 def remind_waiting(e, ref, ahead=0):
-    """Reminder n once the wait reaches REMIND_AFTER_MIN[n] minutes (`ahead` minutes early when a message goes
-    out anyway, never before PULL_FLOOR_MIN), at least REMIND_GAP_MIN minutes after the previous one (a Mac
+    """Reminder n once the wait reaches remind_after()[n] minutes (`ahead` minutes early when a message goes
+    out anyway, never before the first step), at least REMIND_GAP_MIN minutes after the previous one (a Mac
     waking from sleep must not fire 3 messages at once)."""
-    sent = e.get("reminded") or []
+    sent, steps = e.get("reminded") or [], remind_after()
     n = len(sent)
-    return not remote_live(e) and n < len(REMIND_AFTER_MIN) and \
-        ref - parse_ts(e["since"]) >= dt.timedelta(minutes=max(REMIND_AFTER_MIN[n] - ahead, PULL_FLOOR_MIN)) and \
+    return not remote_live(e) and n < len(steps) and \
+        ref - parse_ts(e["since"]) >= dt.timedelta(minutes=max(steps[n] - ahead, steps[0])) and \
         (not sent or ref - parse_ts(sent[-1]) >= dt.timedelta(minutes=REMIND_GAP_MIN))
 
 
@@ -1419,7 +1459,7 @@ def notify_log(ref, ids, sids, ok, out, via=None):
 def wait_payload(e, ref):
     return {"session": e["session"][:8], "code": wait_code(e), "title": conv_name(e), "repo": e.get("repo"), "kind": e.get("kind"),
             "question": e.get("text"), "choices": e.get("choices"), "waited": span_words(ref - parse_ts(e["since"])),
-            "nth": len(e.get("reminded") or []) + 1, "of": len(REMIND_AFTER_MIN)}
+            "nth": len(e.get("reminded") or []) + 1, "of": len(remind_after())}
 
 
 def notify_routed(tasks, waits, ref, dry_run):
@@ -1662,14 +1702,13 @@ def remote_messages(e):
     Button data is ar:<target>:<pick>; a reply to the message answers with text (the bot finds the target
     as the first AR code of the message)."""
     c, r = code(e["code_id"]), e["remote"]
-    head = lambda tag, icon: "%s <b>%s (%s)</b>\n• <code>%s</code>" % (icon, tag, tg(conv_name(e)), tg(e.get("repo") or "?"))
+    head = lambda tag, icon: "%s <b>%s</b>\n• <code>%s</code>" % (icon, tg_label(tag, conv_name(e)), tg(e.get("repo") or "?"))
     if r.get("reply"):
         tail = r.get("message") or ""
         text = "\n".join([head(c, "💬") + L(" · asks you", " · hỏi bạn"),
                           "<blockquote expandable>%s%s</blockquote>" % ("… " if len(tail) >= REPLY_TAIL else "", tg(tail)),
                           "❓ <b>%s</b>" % tg(e.get("text")),
-                          L("👉 Reply to this message with your answer: Claude gets it as if you typed it. Or tap Yes / No.",
-                            "👉 Reply tin này để trả lời: Claude nhận như bạn gõ. Hoặc bấm Có / Không.")])
+                          L("👉 Tap Yes / No, or reply with your answer.", "👉 Bấm Có / Không, hoặc reply câu trả lời.")])
         return [(text, [[{"text": L("✅ Yes", "✅ Có"), "callback_data": "ar:%s:yes" % c},
                          {"text": L("⛔ No", "⛔ Không"), "callback_data": "ar:%s:no" % c}]])]
     if e["kind"] == "permission":
@@ -1677,15 +1716,12 @@ def remote_messages(e):
         text = "\n".join([head(c, "🔐") + L(" · wants to use <b>%s</b>", " · xin dùng <b>%s</b>") % tg(r["tool"])] +
                          (["• %s" % tg(inp["description"])] if inp.get("description") else []) +
                          asked_for(r["tool"], inp, e.get("cwd")) +
-                         ([L("• ✅✅ Allow all: everything else in this turn runs without asking, deleting, pushing and sending "
-                             "included, until Claude has replied.",
-                             "• ✅✅ Cho phép hết: các lệnh còn lại của lượt này chạy luôn không hỏi, kể cả xoá, push, gửi tin, "
-                             "tới khi Claude trả lời xong.")] if r.get("phone") else []) +
+                         ([L("• ✅✅ = the rest of this turn too, deleting / pushing / sending included.",
+                             "• ✅✅ = cho hết lượt này, kể cả xoá / push / gửi tin.")] if r.get("phone") else []) +
                          ([L("• ♾ Always allow also allows from now on: %s", "• ♾ Luôn cho phép: từ giờ cho luôn %s")
                            % tg(always_words(r["always"]))] if r.get("always") else []) +
-                         [L("👉 Allow or Deny, or reply to this message with what to do instead "
-                            "(that denies it and passes your words on).",
-                            "👉 Bấm Cho phép hay Từ chối, hoặc reply cách làm khác (tức là từ chối, kèm lời của bạn).")])
+                         [L("👉 Tap a button, or reply with what to do instead (= deny).",
+                            "👉 Bấm nút, hoặc reply cách làm khác (= từ chối).")])
         buttons = [[{"text": L("✅ Allow", "✅ Cho phép"), "callback_data": "ar:%s:allow" % c},
                     {"text": L("⛔ Deny", "⛔ Từ chối"), "callback_data": "ar:%s:deny" % c}]]
         if r.get("phone"):
@@ -1702,7 +1738,7 @@ def remote_messages(e):
                  "", "<b>%s</b>" % tg(q.get("question"))]
         lines += ["%d. <b>%s</b>%s" % (j + 1, tg(o.get("label")), " — " + tg(o["description"]) if o.get("description") else "")
                   for j, o in enumerate(opts)]
-        lines += ["", L("👉 Tap an answer, or reply to this message with your own%s.", "👉 Bấm một lựa chọn, hoặc reply câu trả lời của bạn%s.") % (
+        lines += ["", L("👉 Tap an answer, or reply with your own%s.", "👉 Bấm một lựa chọn, hoặc reply câu trả lời%s.") % (
             L(" (several: their numbers, e.g. 1,3)", " (chọn nhiều: ghi số, ví dụ 1,3)") if q.get("multiSelect") else "")]
         out.append(("\n".join(lines), [[{"text": ("%d. %s" % (j + 1, o.get("label")))[:60],
                                           "callback_data": "ar:%s:%d" % (tag, j + 1)}] for j, o in enumerate(opts)]))
@@ -1869,8 +1905,11 @@ DONE_LINK = re.compile(r"/done_(%s\d+)" % CODE_PREFIX, re.I)                  # 
 
 PHONE_NOTE = (
     "The user's latest message was written on their phone (Telegram, through agent-reminder), about {about}. They are not "
-    "at the terminal and see only the final reply of this turn, as a Telegram message: keep it short, and put the result "
-    "or the question they need in it. To ask them something, end the reply with the question: the answer comes as their "
+    "at the terminal and see only the final reply of this turn, as a Telegram message on a phone. Shape it for that: the "
+    "first line is the result in one sentence; then at most 6 short bullet lines (`- `), one fact each; under about 700 "
+    "characters in all. No tables, no nested lists, no headings, no code block unless they must copy something; leave "
+    "out file names, function names and the steps you took unless they asked. To ask them something, end the reply "
+    "with one question, on its own line: the answer comes as their "
     "next message. Permission requests reach their phone with Allow / Deny buttons. Finish the work inside this turn: the "
     "process ends with the reply, so nothing may be left running in the background. Write the reply in {lang}.")
 TASK_NOTE = (
@@ -1930,6 +1969,8 @@ def task_pick(n, pick):
         t = approve_task(n)
         print(L("%s: a new conversation is running it, the result comes here.",
                 "%s: đang mở conversation mới để chạy, kết quả sẽ gửi về đây.") % task_label(t))
+    elif pick == "done":   # the user did it themselves
+        close(argparse.Namespace(id=code(n), result="OK: reported done from Telegram"), "done", "done")
     elif pick == "drop":
         close(argparse.Namespace(id=code(n), note="dropped on Telegram"), "cancelled", "cancelled")
     else:
@@ -2105,6 +2146,7 @@ def md_html(s):
         part = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", part)
         part = re.sub(r"\*\*([^*\n]+)\*\*", r"<b>\1</b>", part)
         part = re.sub(r"^#{1,6} +(.+)$", r"<b>\1</b>", part, flags=re.M)
+        part = re.sub(r"^(\s*)[-*] +", r"\1• ", part, flags=re.M)   # a Markdown list: Telegram shows "- " as typed
         out.append(re.sub(r"\[([^\]\n]+)\]\((https?://[^)\s\"]+)\)", r'<a href="\2">\1</a>', part))
     return "".join(out).strip()
 
@@ -2146,7 +2188,7 @@ def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=(), task=Non
     again on ⌘R, not when switching back to the conversation (seen 17/12/2026)."""
     did = (L("ran the follow-up task", "đã chạy việc hẹn"), L("could not run the task", "không chạy được việc hẹn")) if task else \
         (L("went on with your message", "đã làm tiếp theo lời bạn"), L("could not go on", "không làm tiếp được"))
-    out = ["%s <b>%s (%s)</b>" % ("▶️" if task and ok else "💬" if ok else "⚠️", code(n), tg(conv_name(e))),
+    out = ["%s <b>%s</b>" % ("▶️" if task and ok else "💬" if ok else "⚠️", tg_label(code(n), conv_name(e))),
            "• <code>%s</code> · %s" % (tg(e.get("repo") or "?"), did[not ok]), "",
            md_html(body[:PHONE_REPLY_MAX]) + (L("\n… <i>(the rest is in the conversation)</i>", "\n… <i>(phần còn lại nằm trong conversation)</i>")
                                               if len(body) > PHONE_REPLY_MAX else "")]
@@ -2165,10 +2207,35 @@ def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=(), task=Non
     return "\n".join(out)
 
 
+DONE_SAID = re.compile(r"(?:\s*#?%s\d+\s*[:,-]?\s*(?:done|finished|xong|đã xong|da xong)\s*[.,;/]?)+\s*" % CODE_PREFIX, re.I)
+
+
+def done_many(said):
+    """"AR166 done, AR123 xong" (codes, each followed by a done word, on one line or several): close each one, one
+    line per code. Returns True when the words were that. Such a message was refused ("which one: AR166, AR123?")
+    because `say` takes one code per message, so the user sent one /done per task (18/12/2026)."""
+    if not DONE_SAID.fullmatch(said):
+        return False
+    codes = list(dict.fromkeys(x.upper() for x in SAID_CODE.findall(said)))
+    with wait_store() as w:   # an ask waiting on Telegram takes the words as its answer ("Is it done?" - "AR7 done")
+        if any(remote_live(w["sessions"].get(waiting_by_code(w, parse_code(c))) or {}) for c in codes):
+            return False
+    lines = []
+    for c in codes:
+        buf = io.StringIO()
+        with contextlib.suppress(SystemExit), contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            close(argparse.Namespace(id=c, result="OK: reported done from Telegram"), "done", "done")
+        lines.append(buf.getvalue().strip().replace("agent-reminder: ", ""))
+    print("\n".join(x for x in lines if x))
+    return True
+
+
 def cmd_say(a):
     """Run by the Telegram bot for every message of the user that shows an AR code. Returns at once: the result comes
     as a message of its own."""
     said = a.text.strip()
+    if done_many(said):
+        return
     target = said_target(said, a.replied)
     if not target or not said:
         sys.exit(NOT_ABOUT_AN_AR)
