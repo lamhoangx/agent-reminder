@@ -1622,14 +1622,59 @@ def remote_live(e):
 
 
 def tool_brief(inp):
-    for k in ("command", "file_path", "url", "path", "pattern", "plan", "prompt", "query"):
+    for k in ("command", "code", "file_path", "url", "path", "pattern", "plan", "prompt", "query"):
         if inp.get(k):
             return str(inp[k])
     return json.dumps(inp, ensure_ascii=False)
 
 
+# A permission request on the phone is one line saying what it does; the command itself only when it is risky, and
+# collapsed (user 21/12/2026: a 25-line read-only script filled the whole message).
+SUMMARY_MAX = 100   # the line saying what a permission request does
 CHANGE_MAX = 2000   # a command or a change shown in a permission message, in characters (Telegram: 4096 in all)
 LONG_LINE = 160
+EDIT_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+# (en, vi, pattern on the command or inline code, pattern on the tool's name). Heredoc bodies and quoted text are
+# searched too: a word in a commit message then costs one collapsed block, a miss lets a delete through unseen.
+RISKS = (
+    ("deletes", "xoá",
+     r"\brm\s|\brmdir\b|\bunlink\b|\bshred\b|-delete\b|\bgit\s+clean\b|rmtree|os\.remove\b|\bbranch\s+-[dD]\b|"
+     r"(^|[\s:])(delete|remove|destroy|purge|prune|uninstall|drop)\b|\bpm\s+clear\b|(?i:\bdelete\s+from\b|\btruncate\b)",
+     r"delete|remove|drop|purge"),
+    ("discards changes", "huỷ thay đổi",
+     r"--force\b|\breset\s+--hard\b|\bcheckout\s+(--|-f|\.)(\s|$)|\bgit\s+restore\b|\bstash\s+(drop|clear)\b|"
+     r"\brebase\b|\bfilter-(branch|repo)\b|\bdd\s+if=|\bmkfs\b",
+     None),
+    ("pushes / publishes", "push / publish",
+     r"(^|[\s:])push\b|\bdeploy|\bpublish|\bpr\s+merge\b|\btwine\s+upload\b",
+     r"push|publish|deploy|merge|share"),
+    ("sends out", "gửi ra ngoài",
+     r"\bcurl\b.*(\s-X\s*(POST|PUT|PATCH|DELETE)\b|\s(-[dFT]|--data|--form|--json|--upload-file))|"
+     r"requests\.(post|put|patch|delete)\b|\bsend(Message|Photo|Document)\b|\bsendmail\b|(^|[\s:])(send|notify)(\s|$)",
+     r"send|post|reply|comment|email"),
+    ("system / processes", "hệ thống / tiến trình",
+     r"\bsudo\b|\bkill(all)?\b|\bpkill\b|\blaunchctl\s+(unload|load|bootout|bootstrap|remove|kickstart|stop|disable)\b|"
+     r"\bshutdown\b|\breboot\b|\bchmod\s+-R\b|\bchown\b|\bcrontab\s+-r\b|\bsystemctl\s+(stop|disable|restart|mask)\b",
+     None),
+    ("changes a database", "sửa DB", r"(?i:\bupdate\s+\S+\s+set\b|\balter\s+table\b)", None),
+)
+SENSITIVE = r"(^|/)\.env|secret|credential|token|password|\.ssh/|\.aws/|\.git/|(^|/)\.claude[^/]*/|settings(\.local)?\.json$|" \
+            r"/hooks/|LaunchAgents/|(^|/)\.(zshrc|bashrc|zprofile|profile)$"
+
+
+def risks(tool, inp, cwd=None):
+    """Why a permission request is risky, as short words; [] when nothing is."""
+    if tool in EDIT_TOOLS:
+        path = str(inp.get("file_path") or inp.get("notebook_path") or "")
+        out = [("overwrites the whole file", "ghi đè cả file")] if tool == "Write" and os.path.exists(path) else []
+        if re.search(SENSITIVE, path, re.I):
+            out.append(("sensitive file", "file nhạy cảm"))
+        if cwd and path and not path.startswith(cwd.rstrip(os.sep) + os.sep):
+            out.append(("outside the project", "ngoài dự án"))
+    else:
+        text, name = str(inp.get("command") or inp.get("code") or ""), tool.lower()
+        out = [(en, vi) for en, vi, p, q in RISKS if text and re.search(p, text, re.M) or q and re.search(q, name)]
+    return [L(en, vi) for en, vi in out]
 
 
 def edit_rows(old, new):
@@ -1649,31 +1694,39 @@ def edit_rows(old, new):
 
 
 def asked_for(tool, inp, cwd=None):
-    """Lines of a permission message saying what would run or change. For a file edit the change itself: with only the
-    path the user allowed one without seeing it (17/12/2026)."""
-    path = str(inp.get("file_path") or inp.get("notebook_path") or "")
-    if tool == "Write":
-        note = L("overwrites the whole file", "ghi đè cả file") if os.path.exists(path) else L("new file", "file mới")
-        rows = ["+ " + x for x in str(inp.get("content") or "").splitlines()]
-    elif tool == "NotebookEdit":
-        note, rows = str(inp.get("edit_mode") or "replace"), ["+ " + x for x in str(inp.get("new_source") or "").splitlines()]
-    elif tool in ("Edit", "MultiEdit"):
-        note = L("every match", "mọi chỗ khớp") if inp.get("replace_all") else ""
-        rows = []
-        for x in inp.get("edits") or [inp]:
-            rows += (["…"] if rows else []) + edit_rows(str(x.get("old_string") or ""), str(x.get("new_string") or ""))
+    """Lines of a permission message: one saying what the request does, ⚠️ and why when it is risky, then collapsed the
+    command of a risky request or the change of a file edit (with only the path the user allowed one without seeing it,
+    17/12/2026). A Telegram blockquote cannot hold <pre>: the collapsed part is plain text."""
+    lines = lambda n: L("%d line%s" % (n, "" if n == 1 else "s"), "%d dòng" % n)
+    if tool in EDIT_TOOLS:
+        path = str(inp.get("file_path") or inp.get("notebook_path") or "")
+        bits = ["<code>%s</code>" % tg(path[len(cwd) + 1:] if cwd and path.startswith(cwd + os.sep) else path)]
+        if tool in ("Edit", "MultiEdit"):
+            rows = []
+            for x in inp.get("edits") or [inp]:
+                rows += (["…"] if rows else []) + edit_rows(str(x.get("old_string") or ""), str(x.get("new_string") or ""))
+            bits.append("+%d -%d" % (sum(r.startswith("+ ") for r in rows), sum(r.startswith("- ") for r in rows)))
+            bits += [L("every match", "mọi chỗ khớp")] if inp.get("replace_all") else []
+        else:
+            rows = ["+ " + x for x in str(inp.get("content" if tool == "Write" else "new_source") or "").splitlines()]
+            bits += [L("new file", "file mới")] if tool == "Write" and not os.path.exists(path) else []
+            bits += [str(inp.get("edit_mode") or "replace")] if tool == "NotebookEdit" else []
+            bits.append(lines(len(rows)))
+        summary, detail = "• " + " · ".join(bits), "\n".join(rows)
     else:
-        note, rows = None, [tool_brief(inp)]
-    body = whole = "\n".join(rows)
-    while len(tg(body)) > CHANGE_MAX:
-        body = body[:int(len(body) * 0.95)]
-    out = []
-    if note is not None:
-        short = path[len(cwd) + 1:] if cwd and path.startswith(cwd + os.sep) else path
-        out.append("• <code>%s</code>%s" % (tg(short), " · " + note if note else ""))
-    out.append(('<pre><code class="language-diff">%s</code></pre>' if note is not None else "<pre>%s</pre>") % tg(body))
-    if len(body) < len(whole):
-        out.append(L("⚠️ %d more characters are not shown.", "⚠️ Còn %d ký tự chưa hiện.") % (len(whole) - len(body)))
+        said = inp.get("description")
+        summary = "• " + (tg(cut(said, SUMMARY_MAX)) if said else "<code>%s</code>" % tg(cut(tool_brief(inp), SUMMARY_MAX)))
+        detail = None
+    out, why = [summary], risks(tool, inp, cwd)
+    if why:
+        out.append("⚠️ <b>%s</b>" % tg(" · ".join(why)))
+        detail = tool_brief(inp) if detail is None else detail
+    if detail:
+        body = detail
+        while len(tg(body)) > CHANGE_MAX:
+            body = body[:int(len(body) * 0.95)]
+        more = L("\n… %d more characters", "\n… còn %d ký tự") % (len(detail) - len(body)) if len(body) < len(detail) else ""
+        out.append("<blockquote expandable>%s</blockquote>" % tg(body + more))
     return out
 
 
@@ -1712,16 +1765,12 @@ def remote_messages(e):
         return [(text, [[{"text": L("✅ Yes", "✅ Có"), "callback_data": "ar:%s:yes" % c},
                          {"text": L("⛔ No", "⛔ Không"), "callback_data": "ar:%s:no" % c}]])]
     if e["kind"] == "permission":
-        inp = r["input"]
+        # No line for ✅✅: its label says it (user 21/12/2026: too long). The ♾ line stays: it names the rule.
         text = "\n".join([head(c, "🔐") + L(" · wants to use <b>%s</b>", " · xin dùng <b>%s</b>") % tg(r["tool"])] +
-                         (["• %s" % tg(inp["description"])] if inp.get("description") else []) +
-                         asked_for(r["tool"], inp, e.get("cwd")) +
-                         ([L("• ✅✅ = the rest of this turn too, deleting / pushing / sending included.",
-                             "• ✅✅ = cho hết lượt này, kể cả xoá / push / gửi tin.")] if r.get("phone") else []) +
+                         asked_for(r["tool"], r["input"], e.get("cwd")) +
                          ([L("• ♾ Always allow also allows from now on: %s", "• ♾ Luôn cho phép: từ giờ cho luôn %s")
                            % tg(always_words(r["always"]))] if r.get("always") else []) +
-                         [L("👉 Tap a button, or reply with what to do instead (= deny).",
-                            "👉 Bấm nút, hoặc reply cách làm khác (= từ chối).")])
+                         [L("👉 Or reply with what to do instead (= deny).", "👉 Hoặc reply cách làm khác (= từ chối).")])
         buttons = [[{"text": L("✅ Allow", "✅ Cho phép"), "callback_data": "ar:%s:allow" % c},
                     {"text": L("⛔ Deny", "⛔ Từ chối"), "callback_data": "ar:%s:deny" % c}]]
         if r.get("phone"):

@@ -98,6 +98,10 @@ A task `running` for more than 6 hours counts as stuck and is offered again. A t
   "Stop hook feedback" and tells the model hook text is not a message or approval from the user (seen live 14/12/2026), so
   SKILL.md has the agent ask an irreversible step again through AskUserQuestion. Esc while a hook waits kills it (no
   leftover process) before its clean-up: `remote.pid` lets `answer` (exit 3) and `remind_waiting` see the hook is gone.
+- A permission message (`asked_for`, user 21/12/2026: too long) is one line saying what it does: the tool's `description`,
+  else the command cut to `SUMMARY_MAX`. `risks()` (`RISKS` on the command or inline code and the tool name, `SENSITIVE`
+  and outside-the-repo for file edits) adds ⚠️ with the reasons and the command in a collapsed blockquote; a file edit
+  always gets its change collapsed. A Telegram blockquote cannot hold `<pre>`: that part is plain text.
   The bot writes the answer with `reminder.py answer <code> --pick … | --text …`; the hook prints it:
   `PermissionRequest` → `decision.behavior` allow / deny (+ `message`: the user's text); Always allow → allow +
   `updatedPermissions` = the request's `permission_suggestions` that add allow rules or folders (`always_options`; `setMode`,

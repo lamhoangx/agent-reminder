@@ -1328,20 +1328,41 @@ class Phone(HookCase):
 
     def test_permission_message_shows_the_change(self):
         rem = load("reminder")
+        rem.LANG = "en"                                                      # not the lang of this machine's config.json
         shown = lambda tool, **inp: "\n".join(rem.asked_for(tool, inp, "/repo"))
         self.assertEqual(shown("Edit", file_path="/repo/a.py", old_string="def f():\n    x = 1\n    return x", new_string="def f():\n    x = a<b\n    return x"),
-                         '• <code>a.py</code>\n<pre><code class="language-diff">  def f():\n-     x = 1\n+     x = a&lt;b\n      return x</code></pre>')
+                         '• <code>a.py</code> · +1 -1\n<blockquote expandable>  def f():\n-     x = 1\n+     x = a&lt;b\n      return x</blockquote>')
         prose = "word " * 100
         out = shown("Edit", file_path="/repo/a.md", old_string=prose + "end.", new_string=prose + "end. Added.", replace_all=True)
         self.assertIn("every match", out)
         self.assertIn("end. Added.", out)
         self.assertLess(len(out), 300)                                       # cut to the place that changed
-        self.assertIn("new file", shown("Write", file_path="/repo/none.txt", content="one\ntwo"))
+        self.assertIn("new file · 2 lines", shown("Write", file_path="/repo/none.txt", content="one\ntwo"))
         self.assertIn("+ one\n+ two", shown("Write", file_path="/repo/none.txt", content="one\ntwo"))
-        self.assertIn("overwrites", shown("Write", file_path=__file__, content="x"))
-        out = shown("Bash", command="<" * 5000)
-        self.assertLess(len(out), 2100)
-        self.assertRegex(out, r"\d+ more characters are not shown")
+        self.assertIn("⚠️ <b>overwrites the whole file · outside the project</b>", shown("Write", file_path=__file__, content="x"))
+        self.assertIn("sensitive file", shown("Edit", file_path="/repo/.env", old_string="a", new_string="b"))
+        out = shown("Bash", command="rm " + "<" * 5000)
+        self.assertLess(len(out), 2500)                                      # 2000 + the summary line, &lt; escaped
+        self.assertRegex(out, r"\d+ more characters</blockquote>")
+
+    def test_permission_message_shows_a_command_only_when_it_is_risky(self):
+        rem = load("reminder")
+        rem.LANG = "en"                                                      # not the lang of this machine's config.json
+        shown = lambda tool, **inp: "\n".join(rem.asked_for(tool, inp, "/repo"))
+        script = "python3 - <<'PY'\nimport json\nr = fetch_json(url, {'dateRanges': []})\nprint(r)\nPY"
+        self.assertEqual(shown("Bash", command=script, description="Query GA4 page views"), "• Query GA4 page views")
+        self.assertEqual(shown("Bash", command="npm test"), "• <code>npm test</code>")
+        out = shown("Bash", command="git add . && git push --force origin main", description="Push the fix")
+        self.assertEqual(out, "• Push the fix\n⚠️ <b>discards changes · pushes / publishes</b>\n"
+                              "<blockquote expandable>git add . &amp;&amp; git push --force origin main</blockquote>")
+        risky = lambda command: rem.risks("Bash", {"command": command})
+        for command in ("rm -rf build", "find . -delete", "sqlite3 a.db 'delete from t'", "git reset --hard",
+                        "firebase deploy", "curl -d a=1 https://x", "telelens send hi", "sudo ls", "kill 42"):
+            self.assertTrue(risky(command), command)
+        for command in ("git status", "curl -fsSL https://x", "npm run build", "launchctl list", "pytest -x"):
+            self.assertEqual(risky(command), [], command)
+        self.assertEqual(rem.risks("mcp__artifacts__delete_artifact", {"slug": "x"}), ["deletes"])
+        self.assertEqual(rem.risks("WebFetch", {"url": "https://x", "prompt": "delete nothing"}), [])
 
     def test_vietnamese_on_the_phone(self):
         cfg = json.loads((self.home / "config.json").read_text())
