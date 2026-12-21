@@ -144,6 +144,7 @@ Reply to a message about an AR, or write its code yourself (`AR7 push it`). Away
 3. If the conversation can no longer be opened, or a follow-up task has none, a new one starts in the same folder.
 
 - **Permission requests go to your phone** as one line saying what they do. A risky command (deleting, pushing, sending, discarding changes, sudo / kill) gets ⚠️ and the command, collapsed; a file edit gets its change, collapsed. These turns always use the `default` permission mode, even if the tab skips permission prompts.
+- **A request left unanswered ends the turn**: after 4 hours, or when you stop reminding its code. Claude does not try another way under a new code; the result says where it stopped.
 - **Allow all, this turn** stops the asking until Claude has replied: everything then runs, deleting, pushing and sending included. The result lists what ran that way. Your `deny` rules still apply.
 - A tab that already has the conversation open does not show the turn. Claude is told what it missed at your next message there. To see it: ⌘R in the Claude desktop app, elsewhere close the conversation and open it again.
 - `claude` is taken from `claude_cmd` in `config.json`, then `PATH`, then the VS Code extension.

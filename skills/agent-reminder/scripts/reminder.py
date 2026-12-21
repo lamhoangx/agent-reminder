@@ -1092,7 +1092,12 @@ def cmd_track(a):
         remote = {"tool": d.get("tool_name") or "?", "input": inp, "always": always_options(d.get("permission_suggestions"))}
         if PHONE_RUN:
             remote["phone"] = PHONE_RUN
-            if phone_turn_allows(sid, entry["text"]):
+            allows = phone_turn_allows(sid, entry["text"])
+            if allows == "stopped":
+                hook_log("track session=%s PermissionRequest after the turn stopped: %s" % (sid[:8], entry["text"][:80]))
+                print(json.dumps(PHONE_STOP))
+                return
+            if allows:
                 hook_log("track session=%s PermissionRequest allowed for the whole turn: %s" % (sid[:8], entry["text"][:80]))
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": ev, "decision": {"behavior": "allow"}}}))
                 return
@@ -1630,6 +1635,13 @@ def is_away():
 
 
 PHONE_RUN = os.environ.get("AGENT_REMINDER_PHONE")   # set by `carry` for the claude it runs: its key in waiting.json "runs"
+# An ask of a phone turn that got no answer (none within AWAY_WAIT_MIN, the wait cleared, or the ask not sent) ends the
+# turn. A plain deny let Claude try another command, each one a new ask under a new code, until the turn ran out
+# (AR236 unanswered for 4 hours, then AR240, AR241, AR242, 21/12/2026). `interrupt` ends a claude -p turn at once
+# (is_error, subtype error_during_execution: tried 21/12/2026).
+PHONE_STOP = {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {
+    "behavior": "deny", "interrupt": True,
+    "message": "The user did not answer this request on their phone: stop here, do not try another way."}}}
 
 
 def reachable():
@@ -1868,14 +1880,20 @@ def ask_remote(sid, entry):
             sent = False
             break
     decision = sent and wait_answer(sid, n)
+    answered = bool(decision)
     with wait_store(write=True) as w:
         e = w["sessions"].get(sid)
         if e and e.get("code_id") == n:
             if decision or PHONE_RUN:
-                del w["sessions"][sid]   # answered: the conversation goes on (a phone run goes on without it, denied)
+                del w["sessions"][sid]   # answered: the conversation goes on (a phone run stops, below)
             else:
                 e.pop("remote", None)    # the terminal asks now: an ordinary wait from here on
-    hook_log("away session=%s %s %s" % (sid[:8], code(n) if n else "-", "answered on Telegram" if decision else "left to the terminal"))
+        if PHONE_RUN and not decision and PHONE_RUN in (w.get("runs") or {}):
+            w["runs"][PHONE_RUN]["stopped"] = code(n) if n else "?"
+    if PHONE_RUN and not decision:
+        decision = PHONE_STOP
+    hook_log("away session=%s %s %s" % (sid[:8], code(n) if n else "-", "answered on Telegram" if answered else
+                                        "unanswered: the phone turn stops" if PHONE_RUN else "left to the terminal"))
     if decision:
         print(json.dumps(decision, ensure_ascii=False))
 
@@ -1986,7 +2004,10 @@ HEAD_CODE = re.compile(r"[^\w\n]*(%s\d+(?:\.\d+)?)\b" % CODE_PREFIX, re.I)   # "
 DONE_LINK = re.compile(r"/done_(%s\d+)" % CODE_PREFIX, re.I)                  # one per item in a reminder
 
 PHONE_NOTE = (
-    "The user's latest message was written on their phone (Telegram, through agent-reminder), about {about}. They are not "
+    "The user's latest message was written on their phone (Telegram, through agent-reminder), about {about}. {code} is "
+    "only the label agent-reminder gave this conversation (repo {repo}, folder {folder}): answer a question about the "
+    "label itself from this note, without searching agent-reminder's files, which are no part of this work (each search "
+    "would ask the user's permission on the phone under a new code). They are not "
     "at the terminal and see only the final reply of this turn, as a Telegram message on a phone. Shape it for that: the "
     "first line is the result in one sentence; then at most 6 short bullet lines (`- `), one fact each; under about 700 "
     "characters in all. No tables, no nested lists, no headings, no code block unless they must copy something; leave "
@@ -2234,11 +2255,14 @@ def md_html(s):
 
 
 def phone_turn_allows(sid, what):
-    """PermissionRequest hook of a phone turn: True when the user allowed everything for this turn. Otherwise takes the
-    session's one place for an ask, after the one before it (requests made in parallel would replace each other)."""
+    """PermissionRequest hook of a phone turn: True when the user allowed everything for this turn, "stopped" when an
+    ask of this turn went unanswered (ask_remote). Otherwise takes the session's one place for an ask, after the one
+    before it (requests made in parallel would replace each other)."""
     while True:
         with wait_store(write=True) as w:
             run = (w.get("runs") or {}).get(PHONE_RUN) or {}
+            if run.get("stopped"):   # a request made in parallel with it: no new ask, no new code
+                return "stopped"
             if run.get("allow_all"):
                 run.setdefault("allowed", []).append(what[:100])
                 return True
@@ -2318,7 +2342,10 @@ ABOUT_WORDS = re.compile(   # on plain() text with the code and punctuation take
     r"(?:\s+(?:from|in|for|of|under))?"
     r"|(?:what(?:\s+is)?|whats|where(?:\s+is)?)(?:\s+(?:it|this|that))?"
     r"|(?:(?:no|cai nay|nay|day)\s+)?(?:la\s+)?(?:(?:cua|thuoc|o|trong|nam o)\s+)?(?:%(t)s\s+(?:nao|gi)|gi|cai gi|viec gi|o dau)"
-    r"(?:\s+(?:vay|the|nhi|nhe|a|ha))?" % {"t": _THING})
+    r"(?:\s+(?:vay|the|nhi|nhe|a|ha))?"
+    # its name: "AR7 có conversation name là gì" (AR230, 21/12/2026), "AR7 tên là gì", "what is the name of AR7"
+    r"|(?:(?:no|cai nay|nay)\s+)?(?:co\s+)?(?:ten(?:\s+%(t)s)?|%(t)s\s+name|name)\s+(?:la\s+)?(?:gi|nao)(?:\s+(?:vay|the|nhi|nhe|a|ha))?"
+    r"|(?:what(?:\s+is)?\s+|whats\s+)?(?:the\s+)?(?:%(t)s\s+)?name(?:\s+of(?:\s+(?:it|this|that))?)?" % {"t": _THING})
 
 
 def about_words(said):
@@ -2436,7 +2463,11 @@ def cmd_carry(a):
                 log_event(t, "released", "run from the phone failed", session="")
     q, tab = ok and ask_text(body), live_process(sid)
     with wait_store(write=True) as w:
-        unasked = (w["runs"].pop(key, None) or {}).get("allowed") if key else None
+        run = (w["runs"].pop(key, None) or {}) if key else {}
+        unasked = run.get("allowed")
+        if run.get("stopped") and not ok:   # ended by ask_remote: say why, not claude's "error_during_execution"
+            body = L("⏹ Stopped at %s: that request got no answer, so the turn ended there.",
+                     "⏹ Dừng ở %s: yêu cầu đó không được trả lời nên lượt này kết thúc.") % run["stopped"]
         if wait and not ok:
             w["sessions"].setdefault(wait["session"], wait)   # nobody answered it: keep reminding
         if ok:
@@ -2464,7 +2495,8 @@ def phone_turn(n, e, t, said, fresh, key, new=False):
     if not os.path.isdir(cwd or ""):
         raise RuntimeError(L("its folder is gone: %s", "thư mục của nó không còn: %s") % cwd)
     live = live_process(e["session"])
-    note = PHONE_NOTE.format(about="%s (%s)" % (code(n), conv_name(e)), lang=L("the language the user writes in", "Vietnamese")) + (TASK_NOTE.format(code=code(n), script=SCRIPT) if t else "")
+    note = PHONE_NOTE.format(about="%s (%s)" % (code(n), conv_name(e)), code=code(n), repo=e.get("repo") or "?", folder=cwd,
+                             lang=L("the language the user writes in", "Vietnamese")) + (TASK_NOTE.format(code=code(n), script=SCRIPT) if t else "")
     r = subprocess.run([cmd, "-p", "--session-id" if fresh else "--resume", e["session"], "--output-format", "json",
                         "--permission-mode", "default", "--append-system-prompt", note] +
                        (["--name", e["title"]] if fresh and e.get("title") else []) +

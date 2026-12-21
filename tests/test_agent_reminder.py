@@ -1097,6 +1097,12 @@ if os.environ.get("FAKE_RUN"):   # what the agent does for the task: claim / don
 reply = os.environ.get("FAKE_REPLY", "Sent.")
 if reply == "crash":
     sys.exit("boom")
+if reply == "unanswered":   # what the PermissionRequest hook does when nobody answers: marks the run, interrupts the turn
+    w = json.load(open(home + "/waiting.json"))
+    w["runs"][os.environ["AGENT_REMINDER_PHONE"]]["stopped"] = "AR9"
+    json.dump(w, open(home + "/waiting.json", "w"))
+    print(json.dumps({"type": "result", "is_error": True, "subtype": "error_during_execution", "permission_denials": []}))
+    sys.exit(1)
 if "--session-id" in argv:
     sid = argv[argv.index("--session-id") + 1]
     os.makedirs(home + "/projects/p", exist_ok=True)
@@ -1207,7 +1213,8 @@ class Phone(HookCase):
     def test_a_question_about_the_code_itself_is_answered_not_passed_on(self):
         self.conversation()                                               # AR1, waiting on "Send the report?"
         for text in ("AR1 là của project nào", "AR1 là của project nào vậy?", "AR1 thuộc repo nào", "AR1 là gì", "#AR1 ở đâu",
-                     "which project is AR1", "which project is AR1 from?", "what is AR1", "what's AR1?", "AR1 which repo"):
+                     "which project is AR1", "which project is AR1 from?", "what is AR1", "what's AR1?", "AR1 which repo",
+                     "AR1 có conversation name là gì", "AR1 tên là gì", "what is the name of AR1"):
             out = self.say(text)
             self.assertIn("AR1 (Weekly report)", out, text)
             self.assertIn("• repo: else · /somewhere/else\n", out, text)   # as the hooks recorded it
@@ -1219,6 +1226,9 @@ class Phone(HookCase):
         self.conversation()
         self.assertIn("sent", self.say("AR1 là gì mà chờ lâu vậy, gửi đi"))     # more than the question: Claude's business
         self.wait_sent(1)
+        note = self.calls()[0]["argv"][self.calls()[0]["argv"].index("--append-system-prompt") + 1]
+        self.assertIn("AR1 is only the label agent-reminder gave this conversation (repo else, folder ", note)
+        self.assertIn("without searching agent-reminder's files", note)
         self.assertIn("sent", self.say("which project", "💬 AR1 (Weekly report)\n• x"))   # no code in the words: its answer
         self.wait_sent(2)
         self.assertEqual(len(self.calls()), 2)
@@ -1312,6 +1322,29 @@ class Phone(HookCase):
         self.wait_sent(1)
         self.run_r("answer", "AR1", "--pick", "allow")
         self.assertEqual(self.finish(p)["hookSpecificOutput"]["decision"], {"behavior": "allow"})
+
+    def test_an_unanswered_ask_ends_the_phone_turn(self):
+        # A plain deny let Claude try another command, each one a new ask under a new code (AR236, AR240-242, 21/12/2026).
+        self.phone_turn()
+        p = self.permission()
+        self.wait_sent(1)
+        self.run_r("waiting", "--clear", "AR1")                              # no answer: cleared, or AWAY_WAIT_MIN passed
+        self.assertEqual(self.finish(p)["hookSpecificOutput"]["decision"]["interrupt"], True)
+        self.assertEqual(self.waiting()["runs"]["aaaa1111"]["stopped"], "AR1")   # carry says why the turn ended
+        self.assertEqual(self.waiting()["sessions"], {})
+        late = self.finish(self.permission())                                # one made in parallel: no new ask, no new code
+        self.assertEqual(late["hookSpecificOutput"]["decision"]["interrupt"], True)
+        self.assertEqual(len(self.wait_sent(1)), 1)
+        self.assertEqual(self.waiting()["sessions"], {})
+
+    def test_the_result_of_a_turn_ended_for_no_answer_says_so(self):
+        self.conversation()
+        self.env["FAKE_REPLY"] = "unanswered"
+        self.say("AR1 go")
+        (msg,) = self.wait_sent(1)
+        self.assertIn("Stopped at AR9: that request got no answer", msg[1])
+        self.assertNotIn("error_during_execution", msg[1])
+        self.assertEqual(self.waiting().get("runs"), {})
 
     def test_claude_is_found_on_path_when_the_config_names_none(self):
         (self.home / "config.json").unlink()

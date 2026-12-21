@@ -143,6 +143,7 @@ Reply một tin có mã AR, hoặc tự gõ mã (`AR7 push đi`). Không cần b
 3. Conversation không mở lại được, hoặc việc hẹn không có conversation, thì mở conversation mới trong cùng thư mục.
 
 - **Hỏi quyền gửi về điện thoại** gọn một dòng: làm gì. Lệnh nguy hiểm (xoá, push, gửi tin, huỷ thay đổi, sudo / kill) có ⚠️ và lệnh đầy đủ, thu gọn; sửa file có nội dung sửa, thu gọn. Các lượt này luôn chạy ở chế độ quyền `default`, kể cả khi tab đang bỏ qua hỏi quyền.
+- **Hỏi quyền không được trả lời thì lượt dừng**: sau 4 giờ, hoặc khi bạn thôi nhắc mã đó. Claude không thử cách khác dưới mã mới; tin kết quả nói nó dừng ở đâu.
 - **Cho phép hết lượt này** thì không hỏi nữa tới khi Claude trả lời xong: mọi lệnh đều chạy, kể cả xoá, push, gửi tin. Tin kết quả liệt kê những lệnh đã chạy như vậy. Luật `deny` của bạn vẫn có hiệu lực.
 - Tab đang mở sẵn conversation không hiện lượt này. Khi bạn gõ tiếp ở đó, Claude được báo phần đã bỏ lỡ. Muốn xem: bấm ⌘R trong app Claude Desktop, chỗ khác thì đóng conversation rồi mở lại.
 - `claude` lấy từ `claude_cmd` trong `config.json`, rồi `PATH`, rồi bản trong extension VS Code.
