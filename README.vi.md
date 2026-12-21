@@ -189,7 +189,7 @@ Khi bật, mọi conversation Claude Code trên máy này gửi câu hỏi lên 
   reminder.py done AR7 --result "…"               # cho /done_AR7
   ```
   Thoát 3: mã đó không còn nhận câu trả lời, coi reply là tin thường. Đường dẫn `reminder.py` ở khoá `script` trong `~/.claude-agent-reminder/config.json`.
-- **Theo từng repo:** `~/.claude-agent-reminder/routes.json` gửi nhắc của một repo sang kênh riêng ([operations.md](skills/agent-reminder/references/operations.md) mục 7).
+- **Theo từng repo:** `~/.claude-agent-reminder/routes.json` gửi nhắc của một repo sang kênh riêng; có `"phone": true` thì bot riêng của repo nhận mọi tin của repo đó, kể cả nút bấm ([operations.md](skills/agent-reminder/references/operations.md) mục 7).
 
 </details>
 

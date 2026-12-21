@@ -1228,6 +1228,10 @@ NOTIFY_CMD = os.path.expanduser(os.environ.get("AGENT_REMINDER_NOTIFY_CMD") or l
 # {"tasks": [], "waits": [{session, code, title, repo, kind, question, waited, nth, of}]}. Without the flag they
 # stay on NOTIFY_CMD: a script that reads only "tasks" would exit 0 without sending. Exit 0 means sent;
 # `--dry-run` is appended for notify --dry-run. Everything else goes to NOTIFY_CMD.
+# A route with `"phone": true` is a second NOTIFY_CMD for its repo, not a JSON script: `cmd` takes the same arguments
+# (`--html <text> [--buttons <inline_keyboard JSON>]`) and its bot passes taps and replies back to this script
+# (`answer`, `say`, `done`), as the default bot does. Everything about the repo goes there: due tasks with their
+# buttons, waiting conversations, away-mode asks, results of turns run from the phone.
 ROUTES = os.path.join(HOME, "routes.json")
 
 
@@ -1244,12 +1248,26 @@ def route_of(cwd, routes, waits=False):
         return None
     cwd = os.path.realpath(cwd)
     for r in routes:
-        if waits and not r.get("waits"):
+        if waits and not (r.get("waits") or r.get("phone")):
             continue
         base = os.path.realpath(os.path.expanduser(r["cwd"]))
         if cwd == base or cwd.startswith(base + os.sep):
             return r
     return None
+
+
+def phone_route(cwd, routes=None):
+    """The route with `"phone": true` this directory belongs to, or None."""
+    r = route_of(cwd, load_routes() if routes is None else routes)
+    return r if r and r.get("phone") else None
+
+
+def channel(cwd, routes=None):
+    """The notify command (argv) for what concerns this directory: its phone route's, else NOTIFY_CMD; [] for none."""
+    r = phone_route(cwd, routes)
+    if r:
+        return [os.path.expanduser(x) for x in r["cmd"]]
+    return [NOTIFY_CMD] if NOTIFY_CMD else []
 
 
 def late_words(t, ref):
@@ -1280,14 +1298,16 @@ TASK_PICKS = ("run", "done", "drop") + tuple(TASK_SNOOZE)
 
 
 def task_approval():
-    return bool(NOTIFY_CMD) and (os.environ.get("AGENT_REMINDER_TASK_APPROVAL") or load_config().get("task_approval")) == "phone"
+    return (os.environ.get("AGENT_REMINDER_TASK_APPROVAL") or load_config().get("task_approval")) == "phone"
 
 
 def phone_owned(t, ref):
     """A due task the user decides on their phone: a conversation at the computer does not offer it. Not pushed yet:
-    PHONE_GRACE_MIN since due; pushed: until PHONE_WAIT_MIN after the message. Tasks of a repo with its own bot
-    (routes.json) are not asked here."""
-    if t["status"] != "pending" or not task_approval() or route_of((t.get("origin") or {}).get("cwd"), load_routes()):
+    PHONE_GRACE_MIN since due; pushed: until PHONE_WAIT_MIN after the message. A task of a repo whose route is a JSON
+    script (routes.json without "phone"), or with no channel at all, is not asked there."""
+    cwd, routes = (t.get("origin") or {}).get("cwd"), load_routes()
+    if t["status"] != "pending" or not task_approval() or not channel(cwd, routes) or \
+            (route_of(cwd, routes) and not phone_route(cwd, routes)):
         return False
     asked = t.get("phone_asked_at")
     if asked:
@@ -1463,8 +1483,8 @@ def wait_payload(e, ref):
 
 
 def notify_routed(tasks, waits, ref, dry_run):
-    """Send tasks and waiting conversations that have their own channel (ROUTES), one call per route and kind.
-    Returns (tasks left, conversations left for NOTIFY_CMD, ids sent, {session: since} sent, errors)."""
+    """Send tasks and waiting conversations that have a JSON route (ROUTES without "phone"), one call per route and kind.
+    Returns (tasks left, conversations left for the notify commands, ids sent, {session: since} sent, errors)."""
     routes, rest_t, rest_w, jobs = load_routes(), [], [], []
 
     def put(r, kind, item):
@@ -1476,10 +1496,10 @@ def notify_routed(tasks, waits, ref, dry_run):
 
     for t in tasks:
         r = route_of((t.get("origin") or {}).get("cwd"), routes)
-        put(r, "tasks", t) if r else rest_t.append(t)
+        put(r, "tasks", t) if r and not r.get("phone") else rest_t.append(t)
     for e in waits:
         r = route_of(e.get("cwd"), routes, waits=True)
-        put(r, "waits", e) if r else rest_w.append(e)
+        put(r, "waits", e) if r and not r.get("phone") else rest_w.append(e)
     sent_ids, sent_sids, errors = [], {}, []
     for r, kind, items in jobs:
         if kind == "tasks":
@@ -1521,39 +1541,52 @@ def cmd_notify(a):
     waits = [e for e in waits if remind_waiting(e, ref) or
              (chan(route_of(e.get("cwd"), routes, waits=True)) in going and remind_waiting(e, ref, PULL_AHEAD_MIN))]
     tasks, waits, routed_ids, routed_sids, errors = notify_routed(tasks, waits, ref, a.dry_run)
-    if not NOTIFY_CMD and not a.dry_run:
-        tasks, waits = [], []   # no default channel: what has no route waits for the next session start
-    asked = []   # due tasks sent with Run / Snooze / Drop buttons: decided on the phone, not offered in a conversation
-    if tasks and task_approval():
-        for t in tasks[:PHONE_PER_RUN]:
-            text, buttons = task_message(t, ref)
-            if a.dry_run:
-                print(text, "[ %s ]" % " | ".join(b["text"] for row in buttons for b in row), "", sep="\n")
-                asked.append(t["id"])
-                continue
-            ok, out = send([NOTIFY_CMD, "--html", text, "--buttons", json.dumps(buttons, ensure_ascii=False)])
-            notify_log(ref, [t["id"]], {}, ok, out, via="task")
-            if not ok:   # cannot show buttons (or Telegram is down): this and the rest go out as plain text below
-                break
-            asked.append(t["id"])
-        tasks = [t for t in tasks if t["id"] not in asked]
-    ids = [t["id"] for t in tasks]
-    sids = {e["session"]: e["since"] for e in waits}
-    ok, out = True, ""
-    if tasks or waits:
+    groups = {}   # one message flow per notify command: NOTIFY_CMD (None), and each phone route by name
+    for kind, items in ((0, tasks), (1, waits)):
+        for x in items:
+            r = phone_route((x.get("origin") or {}).get("cwd") if kind == 0 else x.get("cwd"), routes)
+            groups.setdefault(chan(r), [[], [], r])[kind].append(x)
+    ids, sids, asked = [], {}, []   # asked: due tasks sent with Run / Snooze / Drop buttons, decided on the phone
+    for name, (g_tasks, g_waits, r) in groups.items():
+        argv = channel(r["cwd"], [r]) if r else [NOTIFY_CMD] if NOTIFY_CMD else []
+        if not argv and not a.dry_run:
+            continue   # no default channel: what has no route waits for the next session start
+        via = lambda kind: ":".join(x for x in (kind, name) if x) or None
+        if a.dry_run and name:
+            print("[%s]" % name)
+        g_asked = []
+        if g_tasks and task_approval():
+            for t in g_tasks[:PHONE_PER_RUN]:
+                text, buttons = task_message(t, ref)
+                if a.dry_run:
+                    print(text, "[ %s ]" % " | ".join(b["text"] for row in buttons for b in row), "", sep="\n")
+                    g_asked.append(t["id"])
+                    continue
+                ok, out = send(argv + ["--html", text, "--buttons", json.dumps(buttons, ensure_ascii=False)])
+                notify_log(ref, [t["id"]], {}, ok, out, via=via("task"))
+                if not ok:   # cannot show buttons (or Telegram is down): this and the rest go out as plain text below
+                    break
+                g_asked.append(t["id"])
+            g_tasks = [t for t in g_tasks if t["id"] not in g_asked]
+        asked += g_asked
+        g_ids, g_sids = [t["id"] for t in g_tasks], {e["session"]: e["since"] for e in g_waits}
+        if not (g_tasks or g_waits):
+            continue
         if not a.dry_run:
-            assign_wait_codes(waits[:8])   # the items the message will show
-        msg = tg_message(waits, tasks, ref)
+            assign_wait_codes(g_waits[:8])   # the items the message will show
+        msg = tg_message(g_waits, g_tasks, ref)
         if a.dry_run:
             print(msg)
-            return
-        ok, out = send([NOTIFY_CMD, "--html", msg])
-        notify_log(ref, ids, sids, ok, out)
+            continue
+        ok, out = send(argv + ["--html", msg])
+        notify_log(ref, g_ids, g_sids, ok, out, via=via(None))
+        if ok:
+            ids += g_ids
+            sids.update(g_sids)
+        else:
+            errors.append(out[-300:])
     if a.dry_run:
         return
-    if not ok:
-        ids, sids = [], {}
-        errors.append(out[-300:])
     ids += routed_ids + asked
     sids.update(routed_sids)
     if ids:
@@ -1826,10 +1859,10 @@ def wait_answer(sid, n):
 
 def ask_remote(sid, entry):
     assign_wait_codes([entry])   # a new code: never answered by a button on an older message
-    n = entry.get("code_id")
-    sent = bool(n and NOTIFY_CMD)
+    n, argv = entry.get("code_id"), channel(entry.get("cwd"))
+    sent = bool(n and argv)
     for text, buttons in remote_messages(entry) if sent else []:
-        ok, out = send([NOTIFY_CMD, "--html", text, "--buttons", json.dumps(buttons, ensure_ascii=False)])
+        ok, out = send(argv + ["--html", text, "--buttons", json.dumps(buttons, ensure_ascii=False)])
         notify_log(now(), [n], [sid], ok, out, via="away")
         if not ok:
             sent = False
@@ -2298,7 +2331,7 @@ def cmd_say(a):
     e, t = conversation_of(n)
     if not e:
         die(L("%s: no conversation is known for this code", "%s: không tìm thấy conversation của mã này") % code(n), status=3)
-    if not NOTIFY_CMD:
+    if not channel(e.get("cwd")):
         die("no notify command to send the result with: install.sh setup --notify-cmd <script>")
     p = subprocess.Popen([sys.executable, SCRIPT, "carry", code(n)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)   # outlives a restart of the bot
@@ -2378,7 +2411,9 @@ def cmd_carry(a):
             if q:   # waits again; the message below is its first reminder
                 w["sessions"][sid] = dict(rec, kind="question", text=q, reminded=[now().isoformat()], **{
                     ("about_task" if t["status"] in OPEN else "about_code") if t else "code_id": n})
-    sent, out = send([NOTIFY_CMD, "--html", phone_message(n, e, body, denied, ok, tab, unasked or (), t if new else None)])
+    argv = channel(e.get("cwd") or ((t or {}).get("origin") or {}).get("cwd"))
+    sent, out = send(argv + ["--html", phone_message(n, e, body, denied, ok, tab, unasked or (), t if new else None)]) \
+        if argv else (False, "no notify command")
     notify_log(now(), [n], [sid], sent, out, via="phone")
     hook_log("phone %s session=%s %s" % (code(n), sid[:8], "done" if ok else "failed: " + body[:200]))
 

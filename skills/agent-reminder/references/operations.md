@@ -179,7 +179,8 @@ opens, before its prompt: seen 15/12 in VS Code) and then opens a tab whose firs
      out as the plain message and is offered in a conversation as before. A sent task gets `phone_asked_at`.
   2. The `SessionStart` hook leaves a task out of the block while `phone_owned()`: asked within the last `PHONE_WAIT_MIN` (240)
      minutes, or due less than `PHONE_GRACE_MIN` (30) minutes ago and not pushed yet. Past either limit (push failing, bot down)
-     a conversation offers it again. A task of a repo with its own route is never the phone's.
+     a conversation offers it again. A task of a repo with a JSON route (no `"phone"`) is never the phone's; one with a
+     phone route is, on that route's bot (section 7).
   2b. Conversations opened before the switch hold the old "ask when your work is done" text. `phone_task_box()` (in `track`, event
      `PreToolUse` of `AskUserQuestion`) denies a choice box whose questions all start with `AR<n>` (or whose header is
      `Task AR<n>` / `Việc AR<n>`) of a `phone_owned` task, with a reason telling the conversation to go on with its own work.
@@ -228,6 +229,14 @@ opens, before its prompt: seen 15/12 in VS Code) and then opens a tab whose firs
   stay on the default channel (a script that reads only `tasks` would exit 0 without sending).
 - A route's bot does not handle `/done`: its messages say how to report done on the default bot. So only add a route when that
   bot can report done; otherwise keep every AR message on the default channel so the user does not have to switch bots.
+- **Phone route** `{"name", "cwd", "cmd", "phone": true}`: `cmd` is a second notify command, not a JSON script. It gets the
+  same arguments as `notify_cmd` (`--html <text>`, and `--buttons <inline_keyboard JSON>` for messages with buttons), and
+  its bot must pass the user's taps and replies back as the default bot does: a tap `ar:<code>:<pick>` → `answer <code>
+  --pick <pick>`, a reply to a message with an AR code → `say --text … --replied …`, `/done AR7` or `/done_AR7` → `done`.
+  Everything about that repo then goes through it: due tasks with Run / Done / Drop / snooze buttons (`task_approval`
+  `phone`), waiting conversations (`waits` is implied), away-mode asks of its conversations, and the results of turns
+  run from the phone. `channel(cwd)` picks the command; in notify.log a due task's message there is `via=task:<name>`,
+  the other reminders `via=<name>`.
 ## 8. Environment variables
 - `AGENT_REMINDER_OFF=1`: hooks off for one session.
 - `AGENT_REMINDER_FORCE=1`: run the hooks in `claude -p` too (for testing).

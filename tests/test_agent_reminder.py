@@ -1602,6 +1602,86 @@ class Approval(HookCase):
         self.wait_sent(4)
 
 
+class PhoneRoute(HookCase):
+    """routes.json "phone": true: the repo's own bot is a second notify command. Its due tasks (buttons), waiting
+    conversations and the results of runs go there; nothing about it goes through the default one."""
+
+    calls, waiting = Phone.calls, Phone.waiting
+    task, tasks, session_start, agent_does = Approval.task, Approval.tasks, Approval.session_start, Approval.agent_does
+
+    def tearDown(self):
+        end = time.monotonic() + 10   # as Approval: let a carry finish before its folder goes
+        log = self.home / "hook.log"
+        while time.monotonic() < end and log.exists() and "phone AR1 session=" in log.read_text() and \
+                not re.search(r"phone AR1 session=\S+ (?:done|failed)", log.read_text()):
+            time.sleep(0.1)
+        super().tearDown()
+
+    def setUp(self):
+        super().setUp()
+        cli = self.home / "claude"
+        cli.write_text(FAKE_CLAUDE)
+        cli.chmod(0o755)
+        (self.home / "config.json").write_text(json.dumps({"claude_cmd": str(cli)}))
+        self.env.update(CLAUDECODE="1", AGENT_REMINDER_TASK_APPROVAL="phone")
+        self.folder = self.home / "repo"
+        self.folder.mkdir()
+        self.script = str(SCRIPTS / "reminder.py")
+        bot = self.home / "repo-bot.sh"   # records each call as one JSON line, like send.sh
+        bot.write_text('#!/bin/sh\n/usr/bin/python3 -c \'import json,sys; print(json.dumps(sys.argv[1:]))\' "$@" '
+                       '>> "$AGENT_REMINDER_HOME/route.jsonl"\n')
+        bot.chmod(0o755)
+        (self.home / "routes.json").write_text(json.dumps([
+            {"name": "repo-x", "cwd": str(self.folder), "cmd": [str(bot), "send"], "phone": True}]))
+
+    def routed(self, n):
+        end = datetime.now() + timedelta(seconds=10)
+        p = self.home / "route.jsonl"
+        while datetime.now() < end:
+            if p.exists() and len(p.read_text().splitlines()) >= n:
+                return [json.loads(x) for x in p.read_text().splitlines()]
+            time.sleep(0.05)
+        self.fail("the route sent nothing")
+
+    def default_sent(self):
+        p = self.home / "sent.jsonl"
+        return p.read_text().splitlines() if p.exists() else []
+
+    def test_due_task_goes_to_the_route_with_buttons_and_its_run_reports_there(self):
+        self.task()
+        self.assertIn("[repo-x]\n⏰ <b>AR1</b>", self.run_r("notify", "--dry-run").stdout)
+        self.run_r("notify")
+        (call,) = self.routed(1)
+        self.assertEqual((call[0], call[1], call[3]), ("send", "--html", "--buttons"))
+        self.assertIn("ar:AR1:run", call[4])
+        self.assertTrue(self.tasks()[0]["phone_asked_at"])
+        self.assertEqual(self.session_start(), "")                             # the phone decides it, as on the default bot
+        self.assertIn("via=task:repo-x", (self.home / "notify.log").read_text())
+        self.agent_does("claim AR1", "done AR1 --result OK")
+        self.run_r("answer", "AR1", "--pick", "run")
+        self.assertIn("ran the follow-up task", self.routed(2)[1][2])          # the result comes back on the same bot
+        self.assertEqual(self.default_sent(), [])
+
+    def test_a_task_elsewhere_stays_on_the_default_bot(self):
+        self.run_r("add", "--title", "Other repo", "--due", "now", "--run", "x", "--cwd", self.tmp.name)
+        self.run_r("notify")
+        (call,) = self.wait_sent(1)
+        self.assertIn("Other repo", call[1])
+        self.assertFalse((self.home / "route.jsonl").exists())
+
+    def test_waiting_conversation_of_the_repo_is_reminded_on_the_route(self):
+        self.run_r("track", stdin=json.dumps({"hook_event_name": "Stop", "session_id": "eeee5555", "cwd": str(self.folder),
+                                              "last_assistant_message": "Push it now?"}))
+        w = json.loads((self.home / "waiting.json").read_text())
+        w["sessions"]["eeee5555"]["since"] = (datetime.now().astimezone() - timedelta(minutes=20)).isoformat(timespec="seconds")
+        (self.home / "waiting.json").write_text(json.dumps(w))
+        self.run_r("notify")
+        (call,) = self.routed(1)
+        self.assertEqual(call[:2], ["send", "--html"])
+        self.assertIn("Push it now?", call[2])
+        self.assertEqual(self.default_sent(), [])
+
+
 class FakeTelegram:
     """A local stand-in for the Bot API (TELEGRAM_API points at it): records every call, answers from `reply`."""
 

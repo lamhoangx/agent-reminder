@@ -190,7 +190,7 @@ While it is on, every Claude Code conversation on this machine sends its asks to
   reminder.py done AR7 --result "…"               # for /done_AR7
   ```
   Exit 3 means the code takes no answer any more: treat the reply as an ordinary message. The path of `reminder.py` is the `script` key in `~/.claude-agent-reminder/config.json`.
-- **Per repository:** `~/.claude-agent-reminder/routes.json` sends one repo's reminders to its own channel (section 7 of [operations.md](skills/agent-reminder/references/operations.md)).
+- **Per repository:** `~/.claude-agent-reminder/routes.json` sends one repo's reminders to its own channel; with `"phone": true` that repo's own bot gets everything about it, buttons included (section 7 of [operations.md](skills/agent-reminder/references/operations.md)).
 
 </details>
 
