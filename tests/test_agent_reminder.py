@@ -1204,6 +1204,25 @@ class Phone(HookCase):
         self.assertIn("no conversation is known", self.say("AR77 go", status=3))
         self.say("hello", status=4)
 
+    def test_a_question_about_the_code_itself_is_answered_not_passed_on(self):
+        self.conversation()                                               # AR1, waiting on "Send the report?"
+        for text in ("AR1 là của project nào", "AR1 là của project nào vậy?", "AR1 thuộc repo nào", "AR1 là gì", "#AR1 ở đâu",
+                     "which project is AR1", "which project is AR1 from?", "what is AR1", "what's AR1?", "AR1 which repo"):
+            out = self.say(text)
+            self.assertIn("AR1 (Weekly report)", out, text)
+            self.assertIn("• repo: else · /somewhere/else\n", out, text)   # as the hooks recorded it
+            self.assertIn("waiting for your answer: Send the report?", out, text)
+        self.assertEqual(self.calls(), [])                                # nothing reached the conversation
+        self.assertEqual(list(self.waiting()["sessions"]), ["cccc3333"])  # and its question is still open
+
+    def test_only_a_bare_question_about_the_code_is_not_passed_on(self):
+        self.conversation()
+        self.assertIn("sent", self.say("AR1 là gì mà chờ lâu vậy, gửi đi"))     # more than the question: Claude's business
+        self.wait_sent(1)
+        self.assertIn("sent", self.say("which project", "💬 AR1 (Weekly report)\n• x"))   # no code in the words: its answer
+        self.wait_sent(2)
+        self.assertEqual(len(self.calls()), 2)
+
     def test_task_goes_to_the_conversation_that_recorded_it_else_a_new_one(self):
         self.run_r("add", "--title", "Check crashes", "--due", "+2h", "--run", "open the dashboard", "--cwd", str(self.folder))
         self.assertIn("a new one starts", self.say("AR1 làm luôn đi"))

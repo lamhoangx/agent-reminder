@@ -136,7 +136,7 @@ Không dùng Telegram (mặc định) thì **không có gì rời khỏi máy**:
 
 ### Reply để làm tiếp
 
-Reply một tin có mã AR, hoặc tự gõ mã (`AR7 push đi`). Không cần bật chế độ vắng mặt; câu hỏi cũ hay đã trả lời rồi cũng được.
+Reply một tin có mã AR, hoặc tự gõ mã (`AR7 push đi`). Không cần bật chế độ vắng mặt; câu hỏi cũ hay đã trả lời rồi cũng được. Tin chỉ hỏi mã đó là gì (`AR7 là của project nào`, `which project is AR7`) được trả lời ngay bằng conversation, repo và thư mục của nó; không chuyển vào conversation.
 
 1. Conversation của mã đó nhận lời của bạn và chạy thêm một lượt, trong một tiến trình `claude` riêng. Nếu nó đang làm việc, tin của bạn chờ tới khi nó xong.
 2. Kết quả gửi về dưới đúng mã đó. Reply tin kết quả để làm tiếp.

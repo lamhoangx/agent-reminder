@@ -2312,6 +2312,42 @@ def done_many(said):
     return True
 
 
+_THING = r"(?:project|repo|repository|folder|conversation|du an|thu muc|cuoc tro chuyen|viec)"
+ABOUT_WORDS = re.compile(   # on plain() text with the code and punctuation taken out; only a whole message of these counts
+    r"(?:(?:is\s+)?(?:from|in|of|for|belongs?\s+to|under)\s+)?(?:which|what)\s+%(t)s(?:\s+(?:is|was))?(?:\s+(?:it|this|that))?"
+    r"(?:\s+(?:from|in|for|of|under))?"
+    r"|(?:what(?:\s+is)?|whats|where(?:\s+is)?)(?:\s+(?:it|this|that))?"
+    r"|(?:(?:no|cai nay|nay|day)\s+)?(?:la\s+)?(?:(?:cua|thuoc|o|trong|nam o)\s+)?(?:%(t)s\s+(?:nao|gi)|gi|cai gi|viec gi|o dau)"
+    r"(?:\s+(?:vay|the|nhi|nhe|a|ha))?" % {"t": _THING})
+
+
+def about_words(said):
+    """True for a message that only asks what a code is: "AR7 là của project nào", "which project is AR7". The code
+    must be in the user's own words (a reply to a question of Claude's is not this), and nothing else may be."""
+    if not SAID_CODE.search(said):
+        return False
+    w = plain(TARGET.sub(" ", said)).replace("'", "").replace("’", "")
+    return bool(ABOUT_WORDS.fullmatch(" ".join(re.sub(r"[^\w\s]", " ", w).split())))
+
+
+def about_code(n):
+    """Answer a question about the code itself from the store: its conversation, repo, folder and what it waits for. Such a
+    message went to the conversation behind the code as if it were its answer (AR230 "là của project nào", 21/12/2026)."""
+    e, t = conversation_of(n)
+    if not e:
+        die(L("%s: no conversation is known for this code", "%s: không tìm thấy conversation của mã này") % code(n), status=3)
+    with wait_store() as w:
+        q = w["sessions"].get(waiting_by_code(w, n)) or {}
+    home, cwd = os.path.expanduser("~"), e.get("cwd") or ""
+    folder = "~" + cwd[len(home):] if home != "/" and cwd.startswith(home + "/") else cwd
+    state = (L("waiting for your answer: %s", "đang chờ bạn trả lời: %s") % cut(q.get("text") or "", 120) if q else
+             L("follow-up task, due %s", "việc hẹn, hạn %s") % tg_when(t["due"], now()) if t and t["status"] in OPEN else
+             L("follow-up task, %s", "việc hẹn, %s") % t["status"] if t else
+             L("not waiting for anything now", "hiện không chờ gì"))
+    print("%s (%s)\n• repo: %s%s\n• %s" % (code(n), conv_name(dict(e, session=e.get("session") or "?")), e.get("repo") or "?",
+                                          " · " + folder if folder else "", state))
+
+
 def cmd_say(a):
     """Run by the Telegram bot for every message of the user that shows an AR code. Returns at once: the result comes
     as a message of its own."""
@@ -2322,6 +2358,8 @@ def cmd_say(a):
     if not target or not said:
         sys.exit(NOT_ABOUT_AN_AR)
     n = int(TARGET.fullmatch(target).group(1))
+    if about_words(said):
+        return about_code(n)
     with wait_store() as w:
         e = w["sessions"].get(waiting_by_code(w, n)) or {}
     if remote_live(e):

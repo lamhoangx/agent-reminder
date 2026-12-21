@@ -137,7 +137,7 @@ Without Telegram (the default) **nothing leaves your machine**: reminders show u
 
 ### Reply to go on
 
-Reply to a message about an AR, or write its code yourself (`AR7 push it`). Away mode is not needed, and the question may be old or already answered.
+Reply to a message about an AR, or write its code yourself (`AR7 push it`). Away mode is not needed, and the question may be old or already answered. A message that only asks what the code is (`which project is AR7`, `AR7 là của project nào`) is answered at once with its conversation, repo and folder; it is not passed to the conversation.
 
 1. The conversation behind the code gets your words and runs one more turn, in a `claude` process of its own. If it is working, your message waits until it finishes.
 2. The result comes back under the same code. Reply to it to go on.
