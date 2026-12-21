@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -21,10 +22,16 @@ REPO = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO / "skills" / "agent-reminder" / "scripts"
 
 
+# A script loaded in this process reads its store and config.json at import: the one a test set, else an empty one,
+# never this machine's (its "lang": "vi" turned the English text of test_which_code into Vietnamese).
+STORE = tempfile.TemporaryDirectory()
+
+
 def load(name):
     spec = importlib.util.spec_from_file_location("agent_reminder_" + name, SCRIPTS / f"{name}.py")
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    with mock.patch.dict(os.environ, {"AGENT_REMINDER_HOME": os.environ.get("AGENT_REMINDER_HOME") or STORE.name}):
+        spec.loader.exec_module(mod)
     return mod
 
 
@@ -1328,7 +1335,6 @@ class Phone(HookCase):
 
     def test_permission_message_shows_the_change(self):
         rem = load("reminder")
-        rem.LANG = "en"                                                      # not the lang of this machine's config.json
         shown = lambda tool, **inp: "\n".join(rem.asked_for(tool, inp, "/repo"))
         self.assertEqual(shown("Edit", file_path="/repo/a.py", old_string="def f():\n    x = 1\n    return x", new_string="def f():\n    x = a<b\n    return x"),
                          '• <code>a.py</code> · +1 -1\n<blockquote expandable>  def f():\n-     x = 1\n+     x = a&lt;b\n      return x</blockquote>')
@@ -1347,7 +1353,6 @@ class Phone(HookCase):
 
     def test_permission_message_shows_a_command_only_when_it_is_risky(self):
         rem = load("reminder")
-        rem.LANG = "en"                                                      # not the lang of this machine's config.json
         shown = lambda tool, **inp: "\n".join(rem.asked_for(tool, inp, "/repo"))
         script = "python3 - <<'PY'\nimport json\nr = fetch_json(url, {'dateRanges': []})\nprint(r)\nPY"
         self.assertEqual(shown("Bash", command=script, description="Query GA4 page views"), "• Query GA4 page views")
