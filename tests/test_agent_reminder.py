@@ -1653,6 +1653,24 @@ class Approval(HookCase):
         self.assertNotIn("notified_at", self.tasks()[2])
         self.wait_sent(4)
 
+    def test_run_several_in_one_message(self):
+        """"chạy AR220, AR237" was refused: "chưa rõ bạn nói mã nào" (22/12/2026). Each task runs, one line per code."""
+        for title in ("one", "two", "three"):
+            self.task(title)
+        self.run_r("notify")
+        out = self.run_r("say", "--text=chạy AR1, AR2", "--replied=").stdout
+        self.assertEqual(out.count("a new conversation is running it"), 2, out)
+        out = self.run_r("say", "--text=AR3 chạy, AR9 chạy", "--replied=").stdout
+        self.assertIn("AR3 (", out)
+        self.assertIn("AR9 is no follow-up task", out)
+        self.assertTrue(all(t.get("phone_run") for t in self.tasks()))
+        rem = load("reminder")
+        for text in ("AR1 và ar2 chạy đi", "run AR1 AR2", "chạy cả hai AR1 AR2!"):
+            self.assertEqual(rem.run_said(text), ["AR1", "AR2"], text)
+        for text in ("chạy AR1", "đừng chạy AR1, AR2", "AR1 chạy rồi, AR2 thì sao", "chạy AR1.2, AR2"):
+            self.assertIsNone(rem.run_said(text), text)
+        self.wait_sent(6)
+
 
 class PhoneRoute(HookCase):
     """routes.json "phone": true: the repo's own bot is a second notify command. Its due tasks (buttons), waiting

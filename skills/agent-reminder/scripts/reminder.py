@@ -2323,17 +2323,63 @@ def done_many(said):
     if not DONE_SAID.fullmatch(said):
         return False
     codes = list(dict.fromkeys(x.upper() for x in SAID_CODE.findall(said)))
-    with wait_store() as w:   # an ask waiting on Telegram takes the words as its answer ("Is it done?" - "AR7 done")
-        if any(remote_live(w["sessions"].get(waiting_by_code(w, parse_code(c))) or {}) for c in codes):
-            return False
+    if asked_on_telegram(codes):
+        return False
+    each_code(codes, lambda c: close(argparse.Namespace(id=c, result="OK: reported done from Telegram"), "done", "done"))
+    return True
+
+
+RUN_FILLER = re.compile(r"\b(?:ca hai|ca|het|va|voi|and|both|all|giup|toi|minh|please|pls)\b")
+RUN_SAID_MANY = re.compile(r"(?:%s)(?:\s+(?:%s))*" % (RUN_WORDS.pattern, RUN_WORDS.pattern))
+
+
+def run_said(said):
+    """The codes of "chạy AR220, AR237": a run word and two or more codes, in any order ("AR1 chạy, AR2 chạy" too).
+    None for any other words."""
+    codes = list(dict.fromkeys(x.upper() for x in SAID_CODE.findall(said)))
+    if len(codes) < 2 or any("." in c for c in codes):   # AR7.2 is a question of a conversation, no task
+        return None
+    w = " ".join(re.sub(r"[^\w\s]", " ", plain(TARGET.sub(" ", said))).split())
+    return codes if RUN_SAID_MANY.fullmatch(" ".join(RUN_FILLER.sub(" ", w).split())) else None
+
+
+def run_many(said):
+    """"chạy AR220, AR237": run each task as its ▶️ Run button does, one line per code. Returns True when the words
+    were that. Such a message was refused ("chưa rõ bạn nói mã nào: AR220, AR237") because `say` takes one code per
+    message (22/12/2026)."""
+    codes = run_said(said)
+    if not codes or asked_on_telegram(codes):
+        return False
+    each_code(codes, run_code)
+    return True
+
+
+def run_code(c):
+    """▶️ Run for one code of run_many. A code that is no task is a conversation's: its answer goes in a message of its own."""
+    n = parse_code(c)
+    with store() as data:
+        task = any(x["id"] == n for x in data["tasks"]) or any(x.get("id") == n for x in archived())
+    if not task:
+        die(L("%s is no follow-up task: to answer its conversation, send \"%s <your answer>\" on its own",
+              "%s không phải việc hẹn: muốn trả lời conversation của nó thì gửi riêng \"%s câu trả lời\"") % (c, c))
+    task_pick(n, "run")
+
+
+def asked_on_telegram(codes):
+    """An ask waiting on Telegram takes the words as its answer ("Is it done?" - "AR7 done")."""
+    with wait_store() as w:
+        return any(remote_live(w["sessions"].get(waiting_by_code(w, parse_code(c))) or {}) for c in codes)
+
+
+def each_code(codes, act):
+    """act(code) for each code; prints one line per code: what it printed, or why it could not."""
     lines = []
     for c in codes:
         buf = io.StringIO()
         with contextlib.suppress(SystemExit), contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-            close(argparse.Namespace(id=c, result="OK: reported done from Telegram"), "done", "done")
+            act(c)
         lines.append(buf.getvalue().strip().replace("agent-reminder: ", ""))
     print("\n".join(x for x in lines if x))
-    return True
 
 
 _THING = r"(?:project|repo|repository|folder|conversation|du an|thu muc|cuoc tro chuyen|viec)"
@@ -2379,7 +2425,7 @@ def cmd_say(a):
     """Run by the Telegram bot for every message of the user that shows an AR code. Returns at once: the result comes
     as a message of its own."""
     said = a.text.strip()
-    if done_many(said):
+    if done_many(said) or run_many(said):
         return
     target = said_target(said, a.replied)
     if not target or not said:
