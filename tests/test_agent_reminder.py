@@ -1407,6 +1407,106 @@ class Phone(HookCase):
             self.run_r("answer", re.search(r"ar:(AR\d+):allow", msg[3]).group(1), "--pick", "allow")
             self.finish(p)
 
+    def once(self, key="aaaa1111", **run):
+        """A phone turn with "turn_approval": "once"."""
+        config = self.home / "config.json"
+        config.write_text(json.dumps(dict(json.loads(config.read_text()), auto_allow=True, turn_approval="once")))
+        self.phone_turn(key)
+        state = self.waiting()
+        state["runs"][key].update(run)
+        (self.home / "waiting.json").write_text(json.dumps(state))
+
+    def ask_bash(self, command):
+        return self.start("PermissionRequest", tool_name="Bash", tool_input={"command": command})
+
+    def test_an_approved_turn_asks_only_what_cannot_be_undone(self):
+        self.once(code=7)
+        (self.folder / ".git").mkdir()
+        (self.folder / "a.py").write_text("x = 1")
+        edit = self.start("PermissionRequest", tool_name="Edit", tool_input={
+            "file_path": str(self.folder / "a.py"), "old_string": "1", "new_string": "2"})
+        for p in (edit, self.ask_bash("python3 -m unittest discover"), self.ask_bash("git add a.py && git commit -m x")):
+            self.assertEqual(self.finish(p)["hookSpecificOutput"]["decision"], {"behavior": "allow"})
+        self.assertEqual(len(self.waiting()["runs"]["aaaa1111"]["allowed"]), 3)      # the result lists them
+        p = self.ask_bash("git push origin main")
+        (msg,) = self.wait_sent(1)                                                   # the first message of the turn
+        self.assertIn("AR7 · Permission #1</b> (AR1)", msg[1])                       # under the code the user wrote to
+        self.assertNotIn(":always", msg[3])
+        self.run_r("answer", "AR1", "--pick", "allow")
+        self.assertEqual(self.finish(p)["hookSpecificOutput"]["decision"], {"behavior": "allow"})
+        p = self.ask_bash("rm -rf build")                                            # allowing the push allowed only the push
+        self.wait_sent(2)
+        self.run_r("answer", "AR2", "--pick", "deny")
+        self.assertEqual(self.finish(p)["hookSpecificOutput"]["decision"]["behavior"], "deny")
+
+    def test_a_task_that_started_by_itself_asks_run_or_not_once(self):
+        self.once(code=7, unapproved=True)
+        p = self.ask_bash("npm test")
+        (msg,) = self.wait_sent(1)
+        self.assertIn("▶️ Run", msg[3])
+        self.assertNotIn(':all"', msg[3])
+        self.run_r("answer", "AR1", "--pick", "allow")
+        self.finish(p)
+        self.assertEqual(self.finish(self.ask_bash("npm run build"))["hookSpecificOutput"]["decision"], {"behavior": "allow"})
+        self.assertEqual(len(self.wait_sent(1)), 1)
+
+    def test_no_to_one_request_ends_only_work_nobody_approved(self):
+        for n, (command, extra, ends) in enumerate((("git push", {}, False), ("npm test", {"unapproved": True}, True)), 1):
+            self.once(**extra)
+            state = self.waiting()
+            (self.home / "tasks.json").write_text(json.dumps({"next_id": 50 + n, "tasks": [
+                {"id": 7, "title": "x", "status": "running", "phone_run": {"pid": os.getpid()}}]}))
+            state["runs"]["aaaa1111"]["task"] = 7
+            (self.home / "waiting.json").write_text(json.dumps(state))
+            p = self.ask_bash(command)
+            msg = self.wait_sent(n)[n - 1]
+            self.run_r("answer", re.search(r"ar:(AR\d+):deny", msg[3]).group(1), "--pick", "deny")
+            self.assertEqual(bool(self.finish(p)["hookSpecificOutput"]["decision"].get("interrupt")), ends)
+
+    def test_an_approved_turn_takes_the_recommended_choice(self):
+        self.once()
+        box = {"questions": [
+            {"question": "Which?", "options": [{"label": "A (not recommended)"}, {"label": "B (Recommended)"}]},
+            {"question": "Màu?", "options": [{"label": "Đỏ"}, {"label": "Xanh"}]}]}
+        out = self.finish(self.start("PreToolUse", tool_name="AskUserQuestion", tool_input=box))["hookSpecificOutput"]
+        self.assertEqual(out["updatedInput"]["answers"], {"Which?": "B (Recommended)", "Màu?": "Đỏ"})
+        self.assertEqual(self.waiting()["runs"]["aaaa1111"]["chosen"], ["Which? → B (Recommended)", "Màu? → Đỏ"])
+
+    def test_an_approved_turn_goes_on_instead_of_ending_with_a_question(self):
+        self.once()
+        stop = lambda text: self.run_r("track", stdin=json.dumps(
+            {"hook_event_name": "Stop", "session_id": "aaaa1111", "last_assistant_message": text})).stdout
+        self.assertEqual(stop("Done, 12 tests pass."), "")
+        self.assertEqual(stop("Done.\n❓ Which account is yours?"), "")               # only the user knows
+        for _ in range(3):
+            self.assertEqual(json.loads(stop("Fixed A.\nShould I fix B too?"))["decision"], "block")
+        self.assertEqual(stop("Should I fix B too?"), "")                             # no endless loop
+
+    def test_without_the_setting_a_phone_turn_decides_nothing(self):
+        self.phone_turn()
+        self.assertEqual(self.run_r("track", stdin=json.dumps(
+            {"hook_event_name": "Stop", "session_id": "aaaa1111", "last_assistant_message": "Go on?"})).stdout, "")
+
+    def test_what_still_asks_in_an_approved_turn(self):
+        rem = load("reminder")
+        stops = lambda command: rem.turn_stops("Bash", {"command": command}, str(self.folder))
+        for command in ("python3 -m unittest", "npm test", "./gradlew test", "git commit -am x", "git switch -c a", "mv a.py b.py",
+                        "npm test; git merge-base a b; git remote -v"):
+            self.assertEqual(stops(command), [], command)
+        for command in ("rm -rf build", "git push", "git -C /x push", "git reset --hard", "git checkout a.py", "git config user.name x",
+                        "curl -d a=1 https://x", "ssh box ./deploy.sh", "scp a box:/b", "gh pr create", "gh api x -f a=1",
+                        "cat .env", "kill 42", "npm run dev && firebase deploy", "sqlite3 a.db 'delete from t'",
+                        "python3 /x/reminder.py answer AR2 --pick allow"):
+            self.assertTrue(stops(command), command)
+        self.assertTrue(rem.turn_stops("mcp__jira__createIssue", {"title": "x"}, str(self.folder)))
+        edit = lambda path: rem.turn_stops("Edit", {"file_path": path, "old_string": "a", "new_string": "b"}, str(self.folder))
+        other = self.home / "other"
+        (other / ".git").mkdir(parents=True)
+        self.assertEqual(edit(str(other / "a.py")), [])
+        for path in (str(other / ".git/hooks/x"), str(SCRIPTS / "autoallow.py"), os.path.expanduser("~/.zshrc"),
+                     os.path.expanduser("~/no-repo/a.py"), str(self.folder / ".env")):
+            self.assertTrue(edit(path), path)
+
     def test_permission_message_shows_the_change(self):
         rem = load("reminder")
         shown = lambda tool, **inp: "\n".join(rem.asked_for(tool, inp, "/repo"))

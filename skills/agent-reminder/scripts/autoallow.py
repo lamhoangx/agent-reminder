@@ -1060,6 +1060,65 @@ def reasons(tool, inp, cwd=None):
     return list(dict.fromkeys(out))
 
 
+# ---------- work the user approved as a whole ----------
+
+# config.json "turn_approval": "once" (user 22/12/2026: "I only want to choose run or not; what I let run goes on by itself").
+# What cannot be undone or leaves this machine still asks. `reasons` asks about all it does not know; here the unknown
+# runs (tests, builds, scripts), so what is known to do harm is named.
+STOPS = (DELETE, OUTSIDE, SECRET, SENDS, DATABASE, SYSTEM)
+STOP_TEXT = (
+    (GIT, re.compile(r"\bgit\s+(?:-\S+\s+(?:[^\s-]\S*\s+)?)*(?:(?:push|reset|clean|restore|rebase|merge|"
+                     r"filter-\w+|update-ref|reflog|gc)(?![\w-])|config\b(?!\s+--(?:get|list))|checkout\b(?!\s+-b\b)|"
+                     r"remote\s+(?:add|remove|rm|rename|set-))")),
+    (SENDS, re.compile(r"\b(ssh|scp|sftp|rsync|kubectl|terraform|helm|aws|gcloud|gsutil|firebase|vercel|netlify|heroku|twine)\s|"
+                       r"\bdocker\s+(push|login)\b|\bgh\s+\S+\s+(create|comment|edit|close|reopen|merge|delete|review|upload|run|enable|"
+                       r"disable|fork|rename|archive)\b|\bgh\s+api\b.*\s(-X|-f|-F|--field|--raw-field|--input|--method)\b", re.S)),
+    # answering its own request, or changing who is asked
+    (SYSTEM, re.compile(r"\breminder\.py['\"]?\s+(answer|away|say|carry|open)\b")),
+)
+
+
+def repo_of(path):
+    """The git working tree a file is in, or None. The home folder is none."""
+    home, d = os.path.realpath(os.path.expanduser("~")), os.path.dirname(path)
+    while d not in ("/", home, ""):
+        if os.path.exists(os.path.join(d, ".git")):
+            return d
+        d = os.path.dirname(d)
+    return None
+
+
+def stops(tool, inp, cwd=None):
+    """Why a request asks even in work the user approved as a whole; [] when it may run."""
+    found = reasons(tool, inp, cwd)
+    try:
+        if tool in EDIT_TOOLS:
+            path = str(inp.get("file_path") or inp.get("notebook_path") or "")
+            if not path:
+                return found
+            real = os.path.realpath(os.path.join(cwd or "/", os.path.expanduser(path)))
+            if inside(real, os.path.dirname(os.path.realpath(__file__))):
+                return [SECRET]   # the rules of what asks
+            if not found:
+                return []
+            if found == [OUTSIDE]:   # another repo, where git shows the change: judged as if the turn ran there
+                r = write_reason(real, repo_of(real), edit=tool != "Write")
+                found = [r] if r else []
+            return [r for r in found if r != CHANGE]
+        if not found:
+            return []
+        if tool != "Bash" and not RUN_MCP.fullmatch(tool):
+            return found   # a connector: acts on someone's service
+        text = str(inp.get("command") or inp.get("code") or "")
+        out = [r for r in found if r in STOPS] + [r for r, p in STOP_TEXT if p.search(text)]
+        if any(os.path.basename(r[0]) not in ("bash", "sh", "zsh") and os.path.basename(r[0]) in text or
+               len(r) > 1 and os.sep in r[1] and r[1] in text for r in remote_shells()):
+            out.append(SENDS)     # another machine
+        return list(dict.fromkeys(out))
+    except Exception:   # a bug here must ask, never allow
+        return found
+
+
 def _reasons(tool, inp, cwd):
     project = project_of(cwd)
     if tool in EDIT_TOOLS:

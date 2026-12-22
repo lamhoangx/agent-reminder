@@ -162,6 +162,7 @@ Mặc định việc tới hạn được đưa ra ở conversation tiếp theo 
 - Nút không hiện được, hoặc 4 giờ không quyết gì, thì conversation trên máy lại đưa việc ra như trước.
 - Lượt chạy lỗi thì việc vẫn mở: reply `chạy` để thử lại.
 - **Không cần bấm:** `"task_approval": "auto"` thì việc tới giờ tự chạy, mỗi lúc một việc, chỉ gửi kết quả và những gì phải hỏi. Nên dùng kèm `"auto_allow": true`. Lượt lỗi không tự chạy lại.
+- **Chỉ chọn chạy hay không, một lần:** `"turn_approval": "once"` (dùng kèm `"auto_allow": true`). Lượt bạn đã cho chạy, bằng tin nhắn hoặc nút Chạy, sẽ tự làm tới xong: sửa code, chạy test, build, commit cục bộ đều không hỏi; hộp lựa chọn thì lấy phương án khuyến nghị; câu hỏi ở cuối trả lời được đáp là "cứ làm theo khuyến nghị" (tối đa 3 lần mỗi lượt). Xoá, `git push` và các lệnh git làm mất hoặc công bố thay đổi, gửi ra ngoài, máy khác, sửa DB, khoá bí mật, cấu hình, và connector tác động lên dịch vụ ngoài thì vẫn hỏi từng lần. Việc hẹn tự khởi động thì hỏi **Cho chạy / Từ chối** một lần, ở yêu cầu đầu tiên không phải đọc hay ghi dữ liệu. Tin kết quả liệt kê lệnh đã chạy không hỏi và những gì đã tự quyết. Script nó không đọc được cũng chạy: đây là lớp chống nhầm, không phải sandbox.
 
 ### Chế độ vắng mặt
 

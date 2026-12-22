@@ -24,7 +24,7 @@ With `"task_approval": "phone"` in config.json (`setup --telegram` sets it; for 
 tap Run          → a new conversation (claude -p, in the task's folder) claims it, does it, closes it
                    its Allow / Deny requests and its result come to Telegram under AR7; a reply there goes on in it
 ```
-With `"task_approval": "auto"` there is no tap: a due task starts by itself, one at a time, and only its result and what it must ask reach Telegram. With `"auto_allow": true` a turn on the phone (a due task, a reply) runs reads and data writes without asking; deleting, moving, changing code or settings, git, sending and anything unrecognised ask (`scripts/autoallow.py`). So write `--run` for an agent alone: reads and checks first, each step that needs the user's Allow last and named as such.
+With `"task_approval": "auto"` there is no tap: a due task starts by itself, one at a time, and only its result and what it must ask reach Telegram. With `"auto_allow": true` a turn on the phone (a due task, a reply) runs reads and data writes without asking; deleting, moving, changing code or settings, git, sending and anything unrecognised ask (`scripts/autoallow.py`). With `"turn_approval": "once"` a turn the user approved (their message, or Run) runs to the end: code edits, tests and local commits do not ask, choices take the recommended option (mark it "(Recommended)" and put it first), and only deleting, pushing, sending, other machines, databases, secrets and settings ask. So write `--run` for an agent alone: reads and checks first, each step that needs the user's Allow last and named as such.
 ## 1. Recording a follow-up task
 When:
 - The user asks: "check this again this afternoon", "remind me tomorrow to verify", "pick this up later".

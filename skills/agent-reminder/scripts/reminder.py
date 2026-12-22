@@ -1069,6 +1069,8 @@ def cmd_track(a):
         return
     ev, sid = d.get("hook_event_name"), d.get("session_id") or session_id()
     # A turn the user started from their phone (`carry`): only its permission requests matter here, `carry` does the rest.
+    if PHONE_RUN and ev in ("Stop", "PreToolUse") and approve_once():
+        return phone_decides(ev, sid, d)
     if ev != "PermissionRequest" if PHONE_RUN else not attended():
         return
     entry = remote = None
@@ -1124,6 +1126,10 @@ def cmd_track(a):
             remote["phone"] = PHONE_RUN
             remote["worker"] = os.environ.get("AGENT_REMINDER_WORKER")
             remote["reasons"] = auto_reasons(remote["tool"], inp, d.get("cwd"))
+            if approve_once() and remote["reasons"] != []:
+                remote["stops"] = turn_stops(remote["tool"], inp, d.get("cwd"))
+                remote["reasons"] = remote["stops"] or remote["reasons"]
+                remote["always"] = []   # run or not: nothing else to choose
             allows = phone_turn_allows(sid, entry["text"], remote)
             if allows == "stopped":
                 hook_log("track session=%s PermissionRequest after the turn stopped: %s" % (sid[:8], entry["text"][:80]))
@@ -1342,6 +1348,11 @@ def task_auto():
     """"auto" (user 22/12/2026: due tasks run by themselves): `notify` starts a due task as a tap on Run would. What is
     decided on the phone is then only what the run asks. A task asked about before the switch keeps its buttons."""
     return (os.environ.get("AGENT_REMINDER_TASK_APPROVAL") or load_config().get("task_approval")) == "auto"
+
+
+def approve_once():
+    """"turn_approval": "once" (user 22/12/2026: one Run or not, then no more questions about that work)."""
+    return (os.environ.get("AGENT_REMINDER_TURN_APPROVAL") or load_config().get("turn_approval")) == "once"
 
 
 def run_due(tasks, ref):
@@ -1818,6 +1829,21 @@ def auto_reasons(tool, inp, cwd=None):
         sys.path.pop(0)
 
 
+def turn_stops(tool, inp, cwd=None):
+    """Why a request asks even in a turn the user approved as a whole ("turn_approval": "once"); [] when it runs."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        import autoallow
+        found = [L(en, vi) for en, vi in autoallow.stops(tool, inp, cwd)]
+    except Exception as x:
+        hook_log("turn_approval failed: %r" % x)
+        return [L("the check failed", "không xét được")]
+    finally:
+        sys.path.pop(0)
+    harmless = (L("overwrites the whole file", "ghi đè cả file"), L("outside the project", "ngoài dự án"))   # stops() judged these
+    return list(dict.fromkeys(found + [x for x in risks(tool, inp, cwd) if x not in harmless]))
+
+
 def edit_rows(old, new):
     """What an edit changes, as diff lines. A long line changed in one place (prose) is cut to that place."""
     rows = [r for r in difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=1)][2:]
@@ -1916,10 +1942,14 @@ def remote_messages(e):
                          asked_for(r["tool"], r["input"], e.get("cwd"), r.get("reasons")) +
                          ([L("• ♾ Always allow also allows from now on: %s", "• ♾ Luôn cho phép: từ giờ cho luôn %s")
                            % tg(always_words(r["always"]))] if r.get("always") else []) +
+                         ([L("• Run approves this whole piece of work; deleting, pushing and sending still ask.",
+                             "• Cho chạy là duyệt cả việc này; xoá, push, gửi ra ngoài vẫn hỏi riêng.")] if r.get("first") else []) +
                          [L("👉 Or reply with what to do instead (= deny).", "👉 Hoặc reply cách làm khác (= từ chối).")])
         buttons = [[{"text": L("✅ Allow", "✅ Cho phép"), "callback_data": "ar:%s:allow" % c},
                     {"text": L("⛔ Deny", "⛔ Từ chối"), "callback_data": "ar:%s:deny" % c}]]
-        if r.get("phone"):
+        if r.get("first"):
+            buttons[0][0]["text"] = L("▶️ Run", "▶️ Cho chạy")
+        elif r.get("phone"):
             buttons.append([{"text": L("✅✅ Allow all, this turn", "✅✅ Cho phép hết lượt này"), "callback_data": "ar:%s:all" % c}])
         if r.get("always"):
             buttons.append([{"text": L("♾ Always allow", "♾ Luôn cho phép"), "callback_data": "ar:%s:always" % c}])
@@ -2039,10 +2069,14 @@ def cmd_answer(a):
             elif a.pick in ("allow", "deny"):
                 r["answer"] = {"behavior": "allow"} if a.pick == "allow" else \
                     {"behavior": "deny", "message": "The user denied this from Telegram."}
-                if a.pick == "deny" and turn.get("task"):
+                # "once": No to the whole piece of work ends it, No to one push does not: the rest is still wanted
+                if a.pick == "deny" and turn.get("task") and (r.get("first") or not approve_once()):
                     r["answer"]["interrupt"] = True
                     turn["pause"] = L("Permission denied", "Bạn đã từ chối cấp quyền")
                 said = {"allow": L("allowed", "đã cho phép"), "deny": L("denied", "đã từ chối")}[a.pick]
+                if a.pick == "allow" and r.get("first"):
+                    turn.pop("unapproved", None)
+                    said = L("running, it goes on by itself to the end", "đã cho chạy, từ đây tự làm tới xong")
             elif a.pick == "all" and (w.get("runs") or {}).get(r.get("phone")):
                 w["runs"][r["phone"]]["allow_all"] = True   # read by phone_turn_allows at the turn's next requests
                 r["answer"] = {"behavior": "allow"}
@@ -2191,7 +2225,7 @@ def approve_task(n, token=None, revision=None, auto=False):
             t["notified_at"] = t["phone_asked_at"] = now().isoformat()
         # Publish ownership under the same lock, before the worker can read the task.
         p = subprocess.Popen([sys.executable, SCRIPT, "carry", code(n), "--new"] +
-                             (["--check-token", token] if token else []), stdin=subprocess.PIPE,
+                             (["--check-token", token] if token else []) + (["--auto"] if auto else []), stdin=subprocess.PIPE,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         t["phone_run"]["pid"] = p.pid
     p.stdin.write((AUTO_SAID if auto else RUN_SAID).format(code=code(n)).encode())
@@ -2543,19 +2577,71 @@ def phone_turn_allows(sid, what, request):
                 return True
             if request.get("reasons") == []:   # reads, or writes data: not worth a line in the result either
                 return True
+            if request.get("stops") == [] and not run.get("unapproved"):
+                run.setdefault("allowed", []).append(what[:100])
+                return True
             if not remote_live(w["sessions"].get(sid) or {}):
+                if request.get("stops") == []:
+                    request["first"] = True
                 op = operation(request["tool"], request["input"])
                 asks = run.setdefault("asks", [])
                 if len(asks) >= limits()["permissions"] or asks.count(op) >= limits()["repeats"]:
                     run.update(stopped=True, pause=L("Too many permission requests", "Đã đạt giới hạn xin quyền"))
                     return "stopped"
                 asks.append(op)
-                if run.get("task"):
-                    request.update(parent=code(run["task"]), number=len(asks))
+                if run.get("task") or run.get("code"):   # one code for the user to follow, its requests numbered
+                    request.update(parent=code(run.get("task") or run["code"]), number=len(asks))
                 w["sessions"][sid] = {"session": sid, "kind": "permission", "text": what, "since": now().isoformat(),
                                       "remote": {"pid": os.getpid()}}
                 return False
         time.sleep(AWAY_POLL_S)
+
+
+GO_ON_MAX = 3   # questions at the end of a reply answered by "go on" in one turn
+GO_ON = (
+    "The user is not there. This is their standing setting, not an answer to your question: work they approved runs to the "
+    "end, and you decide what comes up. Take the option you recommend and go on now. If the question only offers extra "
+    "work they did not ask for, leave it out and end with the result, without a question. What cannot be undone or leaves "
+    "this machine asks them by itself when you do it. Only if you need a fact nobody but the user has: end with "
+    "that one question again, on a line starting with ❓.")
+ONCE_NOTE = (
+    " The user approves work once and then wants no more questions about it. Be the agent that owns it: plan, do, check, fix "
+    "what fails, finish. Where there is a choice, take the one you would recommend and name it in the reply; this comes before "
+    "what is said above about asking. Stay inside what they asked for. Editing code, running tests and local commits they asked for "
+    "run without a request; deleting, pushing, sending, secrets and settings send one by themselves: do everything "
+    "else first, and do not look for a way around a refusal. Ask only for a fact nobody but the user has, "
+    "on a last line starting with ❓.")
+RECOMMENDED = re.compile(r"(?<!not )\brecommended\b|(?<!không )(?<!không được )khuyến nghị|(?<!không )khuyên dùng", re.I)
+
+
+def recommended(q):
+    """The answer to a choice question: the option marked as recommended, else the first (where Claude puts it)."""
+    labels = [str(o.get("label") or "") for o in q.get("options") or [] if isinstance(o, dict)]
+    marked = [x for x in labels if RECOMMENDED.search(x)]
+    return ", ".join(marked if q.get("multiSelect") and marked else (marked or labels)[:1])
+
+
+def phone_decides(ev, sid, d):
+    """"turn_approval": "once": the questions of a phone turn are answered here instead of by the user."""
+    qs = [q for q in (d.get("tool_input") or {}).get("questions") or [] if isinstance(q, dict)]
+    q = ask_text(d.get("last_assistant_message")) if ev == "Stop" else None
+    if ev == "Stop" and (not q or q.startswith("❓")):
+        return
+    picks = {str(x.get("question")): recommended(x) for x in qs}
+    if ev == "PreToolUse" and (d.get("tool_name") != "AskUserQuestion" or not picks or not all(picks.values())):
+        return
+    with wait_store(write=True) as w:
+        run = (w.get("runs") or {}).get(PHONE_RUN)
+        if not run or inactive(run) or run.get("stopped") or run.get("pause"):
+            return
+        if ev == "Stop":
+            if run.get("went_on", 0) >= GO_ON_MAX:
+                return
+            run["went_on"] = run.get("went_on", 0) + 1
+        run.setdefault("chosen", []).extend([cut(q, 120)] if q else ["%s → %s" % (cut(k, 80), cut(v, 60)) for k, v in picks.items()])
+    hook_log("track session=%s %s decided for the user: %s" % ((sid or "?")[:8], ev, cut(q or picks, 100)))
+    print(json.dumps({"decision": "block", "reason": GO_ON} if q else {"hookSpecificOutput": {
+        "hookEventName": ev, "permissionDecision": "allow", "updatedInput": dict(d["tool_input"], answers=picks)}}, ensure_ascii=False))
 
 
 def task_note(t, ok):
@@ -2573,7 +2659,7 @@ def task_note(t, ok):
              "⏸ Việc chưa đóng: reply tin này để làm tiếp, hoặc bấm /done_%s.") % c
 
 
-def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=(), task=None, read_only=False, retry=False):
+def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=(), task=None, read_only=False, retry=False, chosen=()):
     """The turn's result on Telegram. It starts with the code, so a reply to it goes on (HEAD_CODE). `tab`: the
     live_process that has the conversation open. It shows what it has in memory: Claude Desktop reads the transcript
     again on ⌘R, not when switching back to the conversation (seen 17/12/2026)."""
@@ -2586,6 +2672,8 @@ def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=(), task=Non
     if unasked:
         out += ["", L("✅✅ Ran without asking (%d): ", "✅✅ Đã chạy không hỏi (%d): ") % len(unasked)
                 + "; ".join("<code>%s</code>" % tg(x) for x in unasked[:4]) + ("; …" if len(unasked) > 4 else "")]
+    if chosen:
+        out += ["", L("🤖 Decided by itself (%d):", "🤖 Tự quyết theo khuyến nghị (%d):") % len(chosen)] + ["• " + tg(x) for x in chosen[:4]]
     out += [L("⛔ Not allowed: <code>%s</code>", "⛔ Không được phép: <code>%s</code>") % tg(("%s: %s" % (d.get("tool_name"), tool_brief(d.get("tool_input") or {})))[:150])
             for d in denied[:3]]
     if retry:
@@ -2771,7 +2859,9 @@ def cmd_carry(a):
                 with wait_store(write=True) as w:
                     if not phone_run_of(w, code(n) if fresh else e["session"]):
                         key = code(n) if fresh else e["session"]
-                        w.setdefault("runs", {})[key] = {"pid": os.getpid(), "said": said[:300], "since": now().isoformat()}
+                        w.setdefault("runs", {})[key] = {"pid": os.getpid(), "said": said[:300], "since": now().isoformat(), "code": n}
+                        if a.auto:
+                            w["runs"][key]["unapproved"] = True   # nobody said run yet: its first request asks that
                         if new:
                             w["runs"][key]["task"] = n
                         wait = w["sessions"].pop(e.get("session"), None)   # answered
@@ -2820,7 +2910,7 @@ def cmd_carry(a):
     q, tab = ok and ask_text(body), live_process(sid)
     with wait_store(write=True) as w:
         run = (w["runs"].pop(key, None) or {}) if key else {}
-        unasked = run.get("allowed")
+        unasked, chosen = run.get("allowed"), run.get("chosen")
         if run.get("stopped") and not ok and not paused:   # ended by ask_remote: say why, not claude's "error_during_execution"
             body = L("⏹ Stopped at %s: that request got no answer, so the turn ended there.",
                      "⏹ Dừng ở %s: yêu cầu đó không được trả lời nên lượt này kết thúc.") % run["stopped"]
@@ -2843,7 +2933,7 @@ def cmd_carry(a):
         if buttons[0][0]["callback_data"].startswith("ar:%s:read" % code(n)):
             extra = ["--buttons", json.dumps([buttons[0]], ensure_ascii=False)]
     message = phone_message(n, e, body, denied, ok, tab, unasked or (), t if new else None,
-                            read_only=bool(a.check_token), retry=bool(extra))
+                            read_only=bool(a.check_token), retry=bool(extra), chosen=chosen or ())
     sent, out = send(argv + ["--html", message] + extra) if argv else (False, "no notify command")
     notify_log(now(), [n], [sid], sent, out, via="phone")
     hook_log("phone %s session=%s %s" % (code(n), sid[:8], "done" if ok else "failed: " + body[:200]))
@@ -2858,7 +2948,8 @@ def phone_turn(n, e, t, said, fresh, key, new=False):
         raise RuntimeError(L("its folder is gone: %s", "thư mục của nó không còn: %s") % cwd)
     live = live_process(e["session"])
     note = PHONE_NOTE.format(about="%s (%s)" % (code(n), conv_name(e)), code=code(n), repo=e.get("repo") or "?", folder=cwd,
-                             lang=L("the language the user writes in", "Vietnamese")) + (TASK_NOTE.format(code=code(n), script=SCRIPT) if t else "")
+                             lang=L("the language the user writes in", "Vietnamese")) + (TASK_NOTE.format(code=code(n), script=SCRIPT) if t else "") + \
+        (ONCE_NOTE if approve_once() else "")
     r = subprocess.run([cmd, "-p", "--session-id" if fresh else "--resume", e["session"], "--output-format", "json",
                         "--settings", turn_settings(), "--permission-mode", "default", "--append-system-prompt", note] +
                        (["--name", e["title"]] if fresh and e.get("title") else []) +
@@ -3128,6 +3219,7 @@ def main(argv=None):
     s.add_argument("code")
     s.add_argument("--new", action="store_true", help="a follow-up task the user approved: run it in a new conversation")
     s.add_argument("--check-token")
+    s.add_argument("--auto", action="store_true", help="the task started by itself: the user has not said run")
     s.set_defaults(fn=cmd_carry)
     sub.add_parser("guard", help="phone tool lifecycle hook").set_defaults(fn=cmd_guard)
 

@@ -42,6 +42,11 @@ A task `running` for more than 6 hours counts as stuck and is offered again. A t
 - Hooks never block a session: errors only go to `hook.log`.
 - A turn from the phone runs with `AGENT_REMINDER_PHONE=<its key in "runs">`: `track` then only relays its `PermissionRequest`, away mode
   or not, one at a time. "Allow all, this turn" sets `allow_all` in that entry; it goes away with the entry when the turn ends.
+- `"turn_approval": "once"` in `config.json` (or `AGENT_REMINDER_TURN_APPROVAL=once`): in such a turn `track` also takes `Stop` and
+  `PreToolUse` (AskUserQuestion), see `phone_decides`: the recommended option, or a Stop block (`GO_ON`, at most `GO_ON_MAX` a turn; a
+  question line starting with ❓ goes to the user). Requests: `autoallow.stops` + `risks` say what still asks; the rest runs and is
+  listed in the result (`allowed`, `chosen` in the "runs" entry). `unapproved` marks a task started by `task_approval: auto`: its
+  first request that is no read or data write asks Run / Deny for all of it. Requests are numbered under the code the user wrote to.
 ## 4. Tracking waiting conversations
 | Event | Recorded as |
 |---|---|
