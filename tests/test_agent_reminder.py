@@ -918,6 +918,13 @@ class HookCase(unittest.TestCase):
             p.wait()
             p.stdout.close()
             p.stderr.close()
+        end = time.monotonic() + 10   # a carry writes its log lines after its last message: let it finish before the folder goes
+        log = self.home / "hook.log"
+        while time.monotonic() < end and log.exists():
+            text = log.read_text()
+            if len(re.findall(r"phone AR\d+ session=\S+ (?:done|failed)", text)) >= len(re.findall(r"phone AR\d+ session=\S+ (?:new|resume):", text)):
+                break
+            time.sleep(0.1)
         self.tmp.cleanup()
 
     def run_r(self, *args, stdin=None, status=0):
@@ -1477,16 +1484,6 @@ class Approval(HookCase):
         self.folder.mkdir()
         self.script = str(SCRIPTS / "reminder.py")
 
-    def tearDown(self):
-        end = time.monotonic() + 10   # a carry writes its log lines after its last message: let it finish before the folder goes
-        log = self.home / "hook.log"
-        while time.monotonic() < end and log.exists():
-            text = log.read_text()
-            if len(re.findall(r"phone AR\d+ session=\S+ (?:done|failed)", text)) >= len(re.findall(r"phone AR\d+ session=\S+ (?:new|resume):", text)):
-                break
-            time.sleep(0.1)
-        super().tearDown()
-
     def task(self, title="Re-check crashes"):
         self.run_r("add", "--title", title, "--due", "now", "--run", "Count the crashes. Pass: 0.",
                    "--context", "Released 3.2.0", "--cwd", str(self.folder))
@@ -1505,6 +1502,111 @@ class Approval(HookCase):
     def agent_does(self, *steps):
         """What the fake claude runs for the task, e.g. ("claim", "done AR1 --result OK") for an agent that finishes it."""
         self.env["FAKE_RUN"] = " && ".join("%s %s %s" % (sys.executable, self.script, x) for x in steps)
+
+    def check_task(self):
+        import hashlib
+        script = self.home / "check.py"
+        script.write_text("""import pathlib, sys
+step, day = sys.argv[1:]
+p = pathlib.Path("steps")
+p.write_text((p.read_text() if p.exists() else "") + step + " ")
+print(step + " " + day)
+sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
+""")
+        config = self.home / "config.json"
+        cfg = json.loads(config.read_text())
+        cfg["read_checks"] = {"price": dict(label="Check date and log", script=str(script),
+            cwd=str(self.folder), sha256=hashlib.sha256(script.read_bytes()).hexdigest(), steps=["host", "log"])}
+        config.write_text(json.dumps(cfg))
+        self.run_r("add", "--title", "Price", "--due", "now", "--run", "Check", "--cwd", str(self.folder),
+                   "--check", "price:2026-12-21")
+        self.run_r("notify")
+        return json.loads(self.wait_sent(1)[0][3])[0][0]["callback_data"].split(":")[-1]
+
+    def test_old_run_button_after_snooze(self):
+        self.task()
+        self.run_r("notify")
+        self.run_r("answer", "AR1", "--pick", "z1h")
+        self.run_r("answer", "AR1", "--pick", "run", status=3)
+        self.assertEqual(self.calls(), [])
+
+    def test_worker_cannot_borrow_a_later_turn(self):
+        Phone.phone_turn(self)
+        self.env["AGENT_REMINDER_WORKER"] = "0"
+        self.assertFalse(json.loads(self.run_r("guard", stdin='{"hook_event_name":"PreToolUse"}').stdout)["continue"])
+        self.assertTrue(self.finish(self.permission())["hookSpecificOutput"]["decision"]["interrupt"])
+
+    def test_read_checks_close_once_without_agent(self):
+        button = self.check_task()
+        self.run_r("answer", "AR1", "--pick", button)
+        self.assertIn("task is done", self.wait_sent(2)[1][1])
+        self.assertEqual(self.tasks()[0]["status"], "done")
+        self.assertEqual(self.calls(), [])
+        self.run_r("answer", "AR1", "--pick", button, status=3)
+        self.assertEqual((self.folder / "steps").read_text(), "host log ")
+        self.assertEqual(len(self.wait_sent(2)), 2)
+
+    def test_read_checks_resume_only_missing_step(self):
+        offline = self.folder / "offline"
+        offline.touch()
+        button = self.check_task()
+        self.run_r("answer", "AR1", "--pick", button)
+        report = self.wait_sent(2)[1]
+        self.assertEqual(self.tasks()[0]["status"], "pending")
+        self.assertIn("paused", self.tasks()[0])
+        retry = json.loads(report[3])[0][0]["callback_data"].split(":")[-1]
+        offline.unlink()
+        self.run_r("answer", "AR1", "--pick", button, status=3)
+        self.run_r("answer", "AR1", "--pick", retry)
+        self.assertIn("task is done", self.wait_sent(3)[2][1])
+        self.assertEqual((self.folder / "steps").read_text(), "host log log ")
+        self.assertEqual(self.calls(), [])
+
+    def test_reader_change_invalidates_approval(self):
+        button = self.check_task()
+        (self.home / "check.py").write_text("print('changed')")
+        self.run_r("answer", "AR1", "--pick", button, status=3)
+        self.assertEqual(self.calls(), [])
+        self.assertNotIn("phone_run", self.tasks()[0])
+
+    def test_phone_guard_stops_on_unchanged_result_only(self):
+        Phone.phone_turn(self)
+        def guard(value):
+            return self.run_r("guard", stdin=json.dumps(dict(hook_event_name="PostToolUse",
+                tool_name="Read", tool_input={"file_path": "/a"}, tool_response=value))).stdout
+        for value in ["first", "first", "new", "new"]:
+            self.assertFalse(guard(value))
+        self.assertFalse(json.loads(guard("new"))["continue"])
+        self.assertNotIn("first", str(self.waiting()["runs"]))
+
+    def test_permission_budget_blocks_before_sending(self):
+        Phone.phone_turn(self)
+        (self.home / "config.json").write_text(json.dumps({"turn_limits": {"permissions": 1}}))
+        first = self.permission()
+        self.wait_sent(1)
+        self.run_r("answer", "AR1", "--pick", "allow")
+        self.finish(first)
+        decision = self.finish(self.permission())["hookSpecificOutput"]["decision"]
+        self.assertTrue(decision["interrupt"])
+        self.assertEqual(len(self.wait_sent(1)), 1)
+
+    def test_permission_parent_reply_and_closed_task(self):
+        self.task()
+        self.edit(0, phone_run={"pid": os.getpid()})
+        Phone.phone_turn(self, "AR1")
+        state = self.waiting()
+        state["runs"]["AR1"]["task"] = 1
+        (self.home / "waiting.json").write_text(json.dumps(state))
+        first = self.permission()
+        msg = self.wait_sent(1)[0]
+        self.assertIn("AR1 · Permission #1</b> (AR2)", msg[1])
+        reply = "🔐 AR1 · Permission #1 (AR2)"
+        self.run_r("say", "--text=stop", "--replied=" + reply)
+        self.assertEqual(self.finish(first)["hookSpecificOutput"]["decision"]["behavior"], "deny")
+        self.run_r("say", "--text=stop", "--replied=" + reply, status=3)
+        self.edit(0, status="done")
+        self.assertTrue(self.finish(self.permission())["hookSpecificOutput"]["decision"]["interrupt"])
+        self.assertEqual(len(self.wait_sent(1)), 1)
 
     def test_due_task_is_pushed_with_buttons_and_no_conversation_offers_it(self):
         self.task()
@@ -1583,6 +1685,8 @@ class Approval(HookCase):
         self.assertEqual(argv[argv.index("--name") + 1], "Re-check crashes")
         self.assertEqual(call["cwd"], os.path.realpath(self.folder))
         self.assertEqual(call["phone"], "AR1")                                 # its Allow / Deny go to Telegram
+        settings = json.loads(argv[argv.index("--settings") + 1])
+        self.assertEqual(set(settings["hooks"]), {"PreToolUse", "PostToolUse", "PostToolUseFailure"})
         self.assertIn("approved follow-up task AR1", call["prompt"])
         self.assertIn("Count the crashes. Pass: 0.", call["prompt"])
         self.assertNotIn("can no longer be opened", call["prompt"])

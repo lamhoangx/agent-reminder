@@ -194,6 +194,42 @@ Khi bật, mọi conversation Claude Code trên máy này gửi câu hỏi lên 
 
 </details>
 
+## Chống lặp khi chạy từ điện thoại
+
+Mỗi tin xin quyền ghi mã việc và số thứ tự. Mã trong ngoặc xác định đúng yêu cầu cho nút và lời trả lời.
+Một nút của việc đã sửa, đã hoãn hoặc đã bắt đầu chạy sẽ hết hiệu lực. Sau khi bị ngắt, kiểm tra
+`show AR7` trước khi yêu cầu chạy tiếp. Dùng `note AR7 "bước đã xong và bằng chứng"` để lưu tiến độ.
+Lượt Claude mới nhận được các ghi chú. Khi không chắc thao tác ghi đã thành công, kiểm tra đích trước khi thử lại.
+
+Cấu hình tuỳ chọn trong `config.json` là `"turn_limits": {"repeats": 3, "permissions": 5, "tools": 80}`.
+Lượt chạy dừng sau ba kết quả giống nhau cho cùng thao tác, trước lần xin quyền thứ sáu hoặc trước thao tác
+thứ 81. Thay đổi phần mô tả vẫn tính là cùng thao tác. Các lệnh khác cú pháp có thể được tính riêng.
+
+### Việc có điều kiện hoàn thành cố định
+
+Chỉ dùng `add --check ten:YYYY-MM-DD` nếu các bước đã đăng ký là đủ để đóng việc.
+Ví dụ cấu hình cục bộ trong `config.json` sau khi đã duyệt mã đọc dữ liệu và kiểm tra SHA-256
+
+```json
+{
+  "read_checks": {
+    "ten": {
+      "label": "Đọc ngày công bố và xác nhận log",
+      "cwd": "/path/to/repo",
+      "script": "/path/to/approved_reader.py",
+      "sha256": "thay-bang-64-ky-tu-hex",
+      "steps": ["host", "log"]
+    }
+  }
+}
+```
+
+Nút **Chỉ đọc và đối chiếu** chạy bản Python đã kiểm tra bằng `python -I - <bước> <ngày>`.
+Mã đọc phải tự giới hạn nguồn, chỉ trả tóm tắt an toàn ra stdout và thoát 0 khi đạt. `-I` tách môi trường
+Python, mã vẫn có quyền của tài khoản macOS. Tuyệt đối không chuyển văn bản task thành lệnh.
+Bước thành công còn hiệu lực 5 phút khi thử lại. Nếu tất cả đạt, hệ thống đóng việc và gửi một báo cáo.
+Nếu thiếu bằng chứng, việc vẫn mở. Nút **Chạy** mở Claude theo cách thông thường.
+
 ## Riêng tư
 
 - Mọi thứ nằm trong `~/.claude-agent-reminder/` trên máy bạn.

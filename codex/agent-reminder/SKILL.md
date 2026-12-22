@@ -14,3 +14,7 @@ Use `list`, `due`, `show AR7`, `list --done`, `waiting`, `edit`, `snooze AR7 --d
 For an overdue task, inspect its details and any useful read-only precheck, then ask whether to run, snooze or drop it unless the user already instructed you to act. Before running, `claim AR7`, re-read `show AR7`, and follow the task subject to current permissions. Exit code 2 means it could not be claimed; do not run it concurrently. Close with `done` and evidence, `snooze` if more time is needed, or `release` if interrupted. When the runtime has no session identifier, even a second claim from the same session is refused until release, completion or staleness; this prevents concurrent sessions from both claiming it.
 
 This Codex installation only provides the skill and CLI. It does not install session-start or conversation-tracking hooks, Telegram answer relaying, or background jobs. Existing Claude hooks and configured notifications continue independently. Never claim that a Codex conversation will be detected or that an automatic notification is configured without checking.
+
+### Bounded follow-up checks
+
+Use `--check name:YYYY-MM-DD` on add only when a trusted local read_checks profile matches the working directory and fully defines success. The read-only button runs those steps and closes on success. Never derive shell commands from task text. On a normal Run, claim separately, record completed steps with `note AR7 "evidence"`, verify any uncertain side effects before resuming, and call done immediately once the stated criteria pass.

@@ -126,3 +126,7 @@ Hooks track them; the agent records nothing. What the agent has to do:
 A prompt that starts with `<scheduled-task …>` (a Claude Desktop schedule) is a run with nobody watching. The start-of-session hook cannot tell, so it still adds the `[agent-reminder]` block; right after the prompt, the hook withdraws the offer and adds a line saying to ignore it. In a scheduled run: do not call agent-reminder-manager, do not ask about follow-up tasks with AskUserQuestion, do not mention other conversations in the report. Follow-up tasks will be offered in a session with a person. Recording a new task (`add`) is still fine.
 ## 8. Install, operations, changing the scripts
 Read [references/operations.md](references/operations.md) when: installing on a new machine (`./install.sh setup` at the repo root), push messages do not arrive, hooks do not run, changing `reminder.py` / the message layout / `routes.json`, or you need the table of hook events. Store: `~/.claude-agent-reminder/` (`hook.log` and `notify.log` are the first place to look). Turn the hooks off for one session: `AGENT_REMINDER_OFF=1`.
+
+### Bounded follow-up checks
+
+Use `--check name:YYYY-MM-DD` on add only when a trusted local read_checks profile matches the working directory and fully defines success. The read-only button runs those steps and closes on success. Never derive shell commands from task text. On a normal Run, claim separately, record completed steps with `note AR7 "evidence"`, verify any uncertain side effects before resuming, and call done immediately once the stated criteria pass.
