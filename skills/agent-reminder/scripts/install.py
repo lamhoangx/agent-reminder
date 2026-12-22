@@ -293,7 +293,8 @@ def cmd_setup(notify_cmd=None, no_notify=False, telegram=False):
     if notify_cmd:
         cfg["notify_cmd"] = notify_cmd
     if telegram:
-        cfg.update(notify_cmd=TELEGRAM, telegram_serve=True, task_approval="phone")   # its serve answers Run / Snooze / Drop
+        cfg.update(notify_cmd=TELEGRAM, telegram_serve=True,   # its serve answers Run / Snooze / Drop
+                   task_approval="auto" if cfg.get("task_approval") == "auto" else "phone")
     cfg["script"] = p["script"]   # lets a bot find reminder.py (for /done AR7) without knowing the config dir
     write_config(cfg)
     cmd = cfg.get("notify_cmd")
