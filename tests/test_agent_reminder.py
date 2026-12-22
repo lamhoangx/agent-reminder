@@ -2166,6 +2166,21 @@ class AutoAllow(unittest.TestCase):
         (self.root / "helper.py").write_text("import os\ndef read():\n    os.remove('notes.md')\n")
         self.assertEqual(self.why(command="python3 reader.py"), ["deletes"])
 
+    def test_modules_of_a_package_are_read_too(self):
+        (self.root / "pack").mkdir()
+        (self.root / "pack" / "__init__.py").write_text("")
+        (self.root / "pack" / "fine.py").write_text("import json\n")
+        (self.root / "pack" / "wipe.py").write_text("import shutil\nshutil.rmtree('x')\n")
+        (self.root / "pack" / "via.py").write_text("from . import wipe\n")
+        for code, why in (("from pack import fine", []), ("import pack.fine", []), ("from pack import wipe", ["deletes"]),
+                          ("from pack import fine, via", ["deletes"]), ("import pack.none", ["not on the safe list: import pack.none"])):
+            self.assertEqual(self.why(command='python3 -c "%s"' % code), why, code)
+
+    def test_a_command_put_together_in_python(self):
+        code = "import subprocess\ndef get(u, h):\n    c = ['curl', '-sS']\n    for k in h: c += [%s, k]\n    subprocess.run(c + [u])"
+        self.assertEqual(self.why(command="python3 - <<'PY'\n%s\nPY" % (code % "'-H'")), [])
+        self.assertEqual(self.why(command="python3 - <<'PY'\n%s\nPY" % (code % "'-d'")), ["sends out"])
+
     def test_file_tools_and_others(self):
         path = lambda name: str(self.root / name)
         self.assertEqual(self.why("Write", file_path=path("new.py")), [])

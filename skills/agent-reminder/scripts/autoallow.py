@@ -777,8 +777,9 @@ DUNDERS = {"__name__", "__file__", "__doc__", "__init__", "__class__", "__versio
 
 
 class Python(ast.NodeVisitor):
-    def __init__(self, shell, folder):
-        self.shell, self.folder, self.out = shell, folder, []
+    def __init__(self, shell, folder, here=None):
+        """folder: where imports are looked up; here: the folder of this very file, for `from . import x`."""
+        self.shell, self.folder, self.here, self.out = shell, folder, here or folder, []
         self.mods, self.consts, self.judged = {}, {}, set()
 
     def check(self, text):
@@ -786,14 +787,17 @@ class Python(ast.NodeVisitor):
             tree = ast.parse(text)
         except (SyntaxError, ValueError, RecursionError):
             return [UNREAD]
-        found, bound = {}, {}
+        found, bound, self.grown = {}, {}, {}
         for n in ast.walk(tree):   # names given a value once in the whole file: what they stand for is known
             if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
                 found[n.targets[0].id] = n.value
             name = n.id if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) else n.arg if isinstance(n, ast.arg) else None
             if name:
                 bound[name] = bound.get(name, 0) + 1
+            if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name):
+                self.grown.setdefault(n.target.id, []).append(n.value)
         self.consts = {k: v for k, v in found.items() if bound.get(k) == 1}
+        self.grown = {k: [found[k]] + v for k, v in self.grown.items() if k in found and bound[k] == 1 + len(v)}
         if SEND_URL.search(text):
             self.bad(SENDS)
         self.visit(tree)
@@ -803,18 +807,39 @@ class Python(ast.NodeVisitor):
         self.out.append(reason)
 
     # -- imports
-    def module(self, name):
+    def read(self, p):
+        if p not in self.shell.seen:
+            self.shell.seen.add(p)
+            text = read_file(p)
+            self.out += [UNREAD] if text is None else Python(self.shell, self.folder, os.path.dirname(p)).check(text)
+
+    def local(self, base, name, names=()):
+        """Judges the files an import of a local module runs, submodules named in `from x import y` included.
+        False: there is no such module here."""
+        path = base
+        for part in name.split(".") if name else ():
+            path = os.path.join(path, part)
+            if os.path.isfile(path + ".py"):
+                self.read(path + ".py")
+                return True
+            if not os.path.isdir(path):
+                return False
+            if os.path.isfile(os.path.join(path, "__init__.py")):
+                self.read(os.path.join(path, "__init__.py"))
+        for x in names:
+            if x == "*":
+                self.bad(UNREAD)
+            self.local(path, x)
+        return True
+
+    def module(self, name, names=()):
         top = name.split(".")[0]
-        if self.folder and not self.shell.remote:
-            base = os.path.join(self.folder, *name.split("."))
-            for p in (os.path.join(self.folder, top + ".py"), base + ".py", os.path.join(base, "__init__.py")):
-                if os.path.exists(p):
-                    if p not in self.shell.seen:
-                        self.shell.seen.add(p)
-                        text = read_file(p)
-                        self.out += [UNREAD] if text is None else Python(self.shell, self.folder).check(text)
-                    return
-        if top not in MODULES:
+        here = self.folder and not self.shell.remote and os.path.join(self.folder, top)
+        if here and (os.path.isfile(here + ".py") or os.path.isfile(os.path.join(here, "__init__.py")) or
+                     top not in MODULES and os.path.isdir(here)):
+            if not self.local(self.folder, name, names):
+                self.bad(unknown("import " + name))
+        elif top not in MODULES:
             self.bad(unknown("import " + name))
 
     def visit_Import(self, n):
@@ -823,9 +848,15 @@ class Python(ast.NodeVisitor):
             self.mods[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
 
     def visit_ImportFrom(self, n):
+        names = [a.name for a in n.names]
         if n.level:
-            return self.bad(UNREAD)
-        self.module(n.module)
+            base = self.here
+            for _ in range(n.level - 1):
+                base = base and os.path.dirname(base)
+            if not base or self.shell.remote or not self.local(base, n.module, names):
+                self.bad(UNREAD)
+            return
+        self.module(n.module, names)
         for a in n.names:
             if n.module in ("os", "posix", "shutil", "subprocess") and a.name == "*":
                 self.bad(UNREAD)
@@ -976,6 +1007,21 @@ class Python(ast.NodeVisitor):
         elif re.search(r"[wax+]", text):
             self.writes(path)
 
+    def items(self, n, depth=0):
+        """The elements of a list written out in the code: [a] + [b], a name for one, one that grew with +=. None: unknown."""
+        if depth > 8 or n is None:
+            return None
+        if isinstance(n, ast.Name):
+            parts = [self.consts[n.id]] if n.id in self.consts else self.grown.get(n.id)
+        elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
+            parts = [n.left, n.right]
+        elif isinstance(n, (ast.List, ast.Tuple)) and not any(isinstance(e, ast.Starred) for e in n.elts):
+            return list(n.elts)
+        else:
+            return None
+        found = [self.items(p, depth + 1) for p in parts or [None]]
+        return None if None in found else [e for part in found for e in part]
+
     def runs(self, n):
         cmd = self.arg(n, 0, "args")
         shell = self.arg(n, 99, "shell")
@@ -985,12 +1031,11 @@ class Python(ast.NodeVisitor):
         if shell is not None and not (isinstance(shell, ast.Constant) and shell.value is False):
             text, known = self.text(cmd)
             return self.out.extend(s.run(text) if known else [UNREAD])
-        if isinstance(cmd, ast.Name) and cmd.id in self.consts:
-            cmd = self.consts[cmd.id]
-        if not isinstance(cmd, (ast.List, ast.Tuple)) or any(isinstance(e, ast.Starred) for e in cmd.elts):
+        elts = self.items(cmd)
+        if elts is None:
             return self.bad(UNREAD)
         c = Command()
-        for e in cmd.elts:
+        for e in elts:
             text, known = self.text(e)
             w = Word(text)
             w.dyn = not known
