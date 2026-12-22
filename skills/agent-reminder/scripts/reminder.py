@@ -1123,13 +1123,14 @@ def cmd_track(a):
         if PHONE_RUN:
             remote["phone"] = PHONE_RUN
             remote["worker"] = os.environ.get("AGENT_REMINDER_WORKER")
+            remote["reasons"] = auto_reasons(remote["tool"], inp, d.get("cwd"))
             allows = phone_turn_allows(sid, entry["text"], remote)
             if allows == "stopped":
                 hook_log("track session=%s PermissionRequest after the turn stopped: %s" % (sid[:8], entry["text"][:80]))
                 print(json.dumps(PHONE_STOP))
                 return
             if allows:
-                hook_log("track session=%s PermissionRequest allowed for the whole turn: %s" % (sid[:8], entry["text"][:80]))
+                hook_log("track session=%s PermissionRequest allowed: %s" % (sid[:8], entry["text"][:80]))
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": ev, "decision": {"behavior": "allow"}}}))
                 return
     elif ev == "Notification" and d.get("notification_type") in ("permission_prompt", "elicitation_dialog"):
@@ -1334,7 +1335,37 @@ TASK_PICKS = ("run", "done", "drop") + tuple(TASK_SNOOZE)
 
 
 def task_approval():
-    return (os.environ.get("AGENT_REMINDER_TASK_APPROVAL") or load_config().get("task_approval")) == "phone"
+    return (os.environ.get("AGENT_REMINDER_TASK_APPROVAL") or load_config().get("task_approval")) in ("phone", "auto")
+
+
+def task_auto():
+    """"auto" (user 22/12/2026: due tasks run by themselves): `notify` starts a due task as a tap on Run would. What is
+    decided on the phone is then only what the run asks. A task asked about before the switch keeps its buttons."""
+    return (os.environ.get("AGENT_REMINDER_TASK_APPROVAL") or load_config().get("task_approval")) == "auto"
+
+
+def run_due(tasks, ref):
+    """Starts the first of these due tasks unless one is at work already: two at once would work in the same folder. One
+    that waits for the user's Allow does not hold up the others. The rest starts at the next `notify`, 5 minutes later.
+    Returns (the ids that need no message now, started)."""
+    with store() as data:
+        w = load_json(WAITING, {"sessions": {}})
+        asking = {(e.get("remote") or {}).get("phone") for e in w["sessions"].values() if remote_live(e)}
+        busy = any((t.get("phone_run") or {}).get("pid") and alive(t["phone_run"]["pid"]) and code(t["id"]) not in asking
+                   for t in data["tasks"])
+    ids = [t["id"] for t in tasks]
+    if busy:
+        return ids, []
+    for t in tasks:
+        try:
+            approve_task(t["id"], auto=True)
+            return ids, [t["id"]]
+        except SystemExit:   # closed or claimed meanwhile
+            continue
+        except Exception as x:   # cannot start a process: ask with buttons, as before
+            hook_log("auto run %s failed: %r" % (code(t["id"]), x))
+            return [i for i in ids if i != t["id"]], []
+    return ids, []
 
 
 def phone_owned(t, ref):
@@ -1348,7 +1379,8 @@ def phone_owned(t, ref):
     asked = t.get("phone_asked_at")
     if asked:
         return ref - parse_ts(asked) < dt.timedelta(minutes=PHONE_WAIT_MIN)
-    return not t.get("notified_at") and ref - parse_ts(t["due"]) < dt.timedelta(minutes=PHONE_GRACE_MIN)
+    grace = PHONE_WAIT_MIN if task_auto() else PHONE_GRACE_MIN   # by themselves: one at a time, so some wait their turn
+    return not t.get("notified_at") and ref - parse_ts(t["due"]) < dt.timedelta(minutes=grace)
 
 
 TASK_BOX = re.compile(r"\s*(?:task|việc|viec)?\s*%s(\d+)\b" % CODE_PREFIX, re.I)   # header "Task AR7", question "AR7 (name) …"
@@ -1589,7 +1621,7 @@ def cmd_notify(a):
         for x in items:
             r = phone_route((x.get("origin") or {}).get("cwd") if kind == 0 else x.get("cwd"), routes)
             groups.setdefault(chan(r), [[], [], r])[kind].append(x)
-    ids, sids, asked = [], {}, []   # asked: due tasks sent with Run / Snooze / Drop buttons, decided on the phone
+    ids, sids, asked, started = [], {}, [], []   # started: by themselves; asked: due tasks sent with Run / Snooze / Drop buttons, decided on the phone
     for name, (g_tasks, g_waits, r) in groups.items():
         argv = channel(r["cwd"], [r]) if r else [NOTIFY_CMD] if NOTIFY_CMD else []
         if not argv and not a.dry_run:
@@ -1598,6 +1630,14 @@ def cmd_notify(a):
         if a.dry_run and name:
             print("[%s]" % name)
         g_asked = []
+        if g_tasks and task_auto():
+            if a.dry_run:
+                print("Runs by itself: %s\n" % ", ".join(task_label(t) for t in g_tasks))
+                g_tasks = []
+            else:
+                quiet, new = run_due(g_tasks, ref) if not started else ([t["id"] for t in g_tasks], [])
+                started += new
+                g_tasks = [t for t in g_tasks if t["id"] not in quiet]
         if g_tasks and task_approval():
             for t in g_tasks[:PHONE_PER_RUN]:
                 text, buttons = task_message(t, ref)
@@ -1646,6 +1686,8 @@ def cmd_notify(a):
                 e = w["sessions"].get(s)
                 if e and e["since"] == since:   # not a new wait since
                     e.setdefault("reminded", []).append(ref.isoformat())
+    if started:
+        print("Started: %s" % " ".join(map(code, started)))
     if ids or sids:
         print("Reminded: %s" % " ".join([code(i) for i in ids] + ["session " + s[:8] for s in sids]))
     if errors:
@@ -1760,6 +1802,22 @@ def risks(tool, inp, cwd=None):
     return [L(en, vi) for en, vi in out]
 
 
+def auto_reasons(tool, inp, cwd=None):
+    """Why a request of a phone turn must be asked; [] when it only reads or writes data (autoallow.py). None: config.json
+    "auto_allow" is off, or the check itself is missing or broken, and everything is asked as before."""
+    if load_config().get("auto_allow") is not True:
+        return None
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        import autoallow
+        return [L(en, vi) for en, vi in autoallow.reasons(tool, inp, cwd)]
+    except Exception as x:
+        hook_log("auto_allow failed: %r" % x)
+        return None
+    finally:
+        sys.path.pop(0)
+
+
 def edit_rows(old, new):
     """What an edit changes, as diff lines. A long line changed in one place (prose) is cut to that place."""
     rows = [r for r in difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=1)][2:]
@@ -1776,10 +1834,11 @@ def edit_rows(old, new):
     return rows or ["- " + old, "+ " + new]
 
 
-def asked_for(tool, inp, cwd=None):
+def asked_for(tool, inp, cwd=None, reasons=None):
     """Lines of a permission message: one saying what the request does, ⚠️ and why when it is risky, then collapsed the
     command of a risky request or the change of a file edit (with only the path the user allowed one without seeing it,
-    17/12/2026). A Telegram blockquote cannot hold <pre>: the collapsed part is plain text."""
+    17/12/2026). A Telegram blockquote cannot hold <pre>: the collapsed part is plain text. `reasons`: why auto_allow did
+    not let it run, shown when no better word (risks) is known."""
     lines = lambda n: L("%d line%s" % (n, "" if n == 1 else "s"), "%d dòng" % n)
     if tool in EDIT_TOOLS:
         path = str(inp.get("file_path") or inp.get("notebook_path") or "")
@@ -1800,7 +1859,7 @@ def asked_for(tool, inp, cwd=None):
         said = inp.get("description")
         summary = "• " + (tg(cut(said, SUMMARY_MAX)) if said else "<code>%s</code>" % tg(cut(tool_brief(inp), SUMMARY_MAX)))
         detail = None
-    out, why = [summary], risks(tool, inp, cwd)
+    out, why = [summary], risks(tool, inp, cwd) or [cut(x, 80) for x in (reasons or [])[:3]]
     if why:
         out.append("⚠️ <b>%s</b>" % tg(" · ".join(why)))
         detail = tool_brief(inp) if detail is None else detail
@@ -1854,7 +1913,7 @@ def remote_messages(e):
     if e["kind"] == "permission":
         # No line for ✅✅: its label says it (user 21/12/2026: too long). The ♾ line stays: it names the rule.
         text = "\n".join([head(c, "🔐") + L(" · wants to use <b>%s</b>", " · xin dùng <b>%s</b>") % tg(r["tool"])] +
-                         asked_for(r["tool"], r["input"], e.get("cwd")) +
+                         asked_for(r["tool"], r["input"], e.get("cwd"), r.get("reasons")) +
                          ([L("• ♾ Always allow also allows from now on: %s", "• ♾ Luôn cho phép: từ giờ cho luôn %s")
                            % tg(always_words(r["always"]))] if r.get("always") else []) +
                          [L("👉 Or reply with what to do instead (= deny).", "👉 Hoặc reply cách làm khác (= từ chối).")])
@@ -2048,6 +2107,7 @@ def cmd_away(a):
 #
 # The turn runs in permission mode `default` whatever mode the tab uses: each request goes to Telegram with Allow /
 # Deny (PHONE_RUN makes the PermissionRequest hook ask there), so a Telegram message alone cannot run everything.
+# config.json "auto_allow": true answers by itself the requests that only read or write data (auto_reasons).
 # A tab that has the conversation open does not see the turn: phone_notice tells it at the user's next prompt there.
 
 PHONE_BUSY_MIN = 60    # wait this long for a conversation that is working, then give up and say so
@@ -2075,13 +2135,19 @@ TASK_NOTE = (
     " {code} is a follow-up task (details in the message). If the user wants it run: `/usr/bin/python3 {script} claim "
     "{code}`, do it, then `/usr/bin/python3 {script} done {code} --result \"<result>\"`. To postpone or drop it: `snooze` / "
     "`cancel`.")
-RUN_SAID = (
-    "The user approved follow-up task {code} on Telegram: run it now. Claim it, read the details below, do what `run` says "
-    "(load the `skill` it names, if any), then close it with done, or snooze it if it needs more waiting. Approving the task "
+RUN_HOW = (
+    "Claim it, read the details below, do what `run` says "
+    "(load the `skill` it names, if any), then close it with done, or snooze it if it needs more waiting. {approval} "
     "does not approve what it writes outside (push, rollout, sync, deploy, sending messages): those still ask, and the "
     "request reaches their phone. Run claim separately. Stop as soon as the stated pass criteria are met. "
     "Reuse fresh evidence. Do not perform exploratory checks after success. Record completed steps with note. "
     "Never repeat a side effect without first verifying its outcome.")
+RUN_SAID = "The user approved follow-up task {code} on Telegram: run it now. " + RUN_HOW.format(approval="Approving the task")
+AUTO_SAID = (
+    "Follow-up task {code} is due and started by itself; the user set due tasks to run without a tap and has not seen this "
+    "one. Run it now. " + RUN_HOW.format(approval="That setting") + " Reading, and writing data to new files, a "
+    "temporary folder or notes, runs without asking; deleting, moving, changing code or settings, git, sending and "
+    "other machines' files ask the user, who may be away for hours: do the parts that need no permission first.")
 
 
 def run_conversation(t):
@@ -2101,8 +2167,9 @@ def open_task(n):
     return t
 
 
-def approve_task(n, token=None, revision=None):
-    """The user approved task n on their phone: `carry --new` runs it in a conversation of its own. Returns the task."""
+def approve_task(n, token=None, revision=None, auto=False):
+    """The user approved task n on their phone, or it is due and tasks run by themselves (`auto`): `carry --new` runs it in
+    a conversation of its own. Returns the task."""
     with store(write=True) as data:
         t = next((x for x in data["tasks"] if x["id"] == n), None)
         if not t or t["status"] not in OPEN:
@@ -2119,13 +2186,15 @@ def approve_task(n, token=None, revision=None):
                 die(L("Expired check", "Nút kiểm tra đã hết hiệu lực"), status=3)
         t["revision"] = uuid.uuid4().hex
         t["phone_run"] = {"at": now().isoformat()}
-        log_event(t, "approved", "Telegram", session="")
+        log_event(t, "started" if auto else "approved", "due" if auto else "Telegram", session="")
+        if auto:   # one start per due time: a run that fails is reported and waits for the user's "run"
+            t["notified_at"] = t["phone_asked_at"] = now().isoformat()
         # Publish ownership under the same lock, before the worker can read the task.
         p = subprocess.Popen([sys.executable, SCRIPT, "carry", code(n), "--new"] +
                              (["--check-token", token] if token else []), stdin=subprocess.PIPE,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         t["phone_run"]["pid"] = p.pid
-    p.stdin.write(RUN_SAID.format(code=code(n)).encode())
+    p.stdin.write((AUTO_SAID if auto else RUN_SAID).format(code=code(n)).encode())
     p.stdin.close()
     return t
 
@@ -2471,6 +2540,8 @@ def phone_turn_allows(sid, what, request):
                 return "stopped"
             if run.get("allow_all"):
                 run.setdefault("allowed", []).append(what[:100])
+                return True
+            if request.get("reasons") == []:   # reads, or writes data: not worth a line in the result either
                 return True
             if not remote_live(w["sessions"].get(sid) or {}):
                 op = operation(request["tool"], request["input"])

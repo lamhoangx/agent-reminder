@@ -145,6 +145,8 @@ Reply to a message about an AR, or write its code yourself (`AR7 push it`). Away
 
 - **Permission requests go to your phone** as one line saying what they do. A risky command (deleting, pushing, sending, discarding changes, sudo / kill) gets ⚠️ and the command, collapsed; a file edit gets its change, collapsed. These turns always use the `default` permission mode, even if the tab skips permission prompts.
 - **A request left unanswered ends the turn**: after 4 hours, or when you stop reminding its code. Claude does not try another way under a new code; the result says where it stopped.
+- **Fewer requests:** with `"auto_allow": true` in `config.json`, such a turn does not ask for what only reads, or writes data: read commands, downloads into a temporary folder, new files and notes in the project, `ssh host` with a read command, Python scripts that do no more than that. Deleting, moving, changing code or settings, git changes, sending, pushing, secrets, and anything it does not recognise still ask, with the reason after ⚠️. It opens the scripts a command runs and judges what is in them. It guards against mistakes, it is not a sandbox.
+  - Your own `ssh` wrapper: `"remote_shells": [["~/bin/box", "sh"]]` makes `box sh '<command>'` count as `ssh host '<command>'`.
 - **Allow all, this turn** stops the asking until Claude has replied: everything then runs, deleting, pushing and sending included. The result lists what ran that way. Your `deny` rules still apply.
 - A tab that already has the conversation open does not show the turn. Claude is told what it missed at your next message there. To see it: ⌘R in the Claude desktop app, elsewhere close the conversation and open it again.
 - `claude` is taken from `claude_cmd` in `config.json`, then `PATH`, then the VS Code extension.
@@ -160,6 +162,7 @@ By default a due task is offered in the next conversation you open, which can in
 - Instead of tapping, reply to the message with `run`, `drop` or `snooze 17h`.
 - If the buttons cannot be shown, or you decide nothing for 4 hours, a conversation offers the task again as before.
 - A run that fails leaves the task open: reply `run` to try again.
+- **No tap at all:** `"task_approval": "auto"` starts a due task by itself, one at a time, and sends only its result and what it must ask. Use it with `"auto_allow": true`. A run that fails is not started again by itself.
 
 ### Away mode
 

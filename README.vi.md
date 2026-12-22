@@ -144,6 +144,8 @@ Reply một tin có mã AR, hoặc tự gõ mã (`AR7 push đi`). Không cần b
 
 - **Hỏi quyền gửi về điện thoại** gọn một dòng: làm gì. Lệnh nguy hiểm (xoá, push, gửi tin, huỷ thay đổi, sudo / kill) có ⚠️ và lệnh đầy đủ, thu gọn; sửa file có nội dung sửa, thu gọn. Các lượt này luôn chạy ở chế độ quyền `default`, kể cả khi tab đang bỏ qua hỏi quyền.
 - **Hỏi quyền không được trả lời thì lượt dừng**: sau 4 giờ, hoặc khi bạn thôi nhắc mã đó. Claude không thử cách khác dưới mã mới; tin kết quả nói nó dừng ở đâu.
+- **Bớt hỏi quyền:** đặt `"auto_allow": true` trong `config.json` thì lượt chạy kiểu này không hỏi những việc chỉ đọc hoặc ghi dữ liệu: lệnh đọc, tải về thư mục tạm, file mới và ghi chú trong dự án, `ssh máy` kèm lệnh đọc, script Python chỉ làm từng ấy. Xoá, di chuyển, sửa code hay cấu hình, thay đổi git, gửi tin, push, đụng khoá bí mật và mọi thứ nó không nhận ra thì vẫn hỏi, lý do ghi sau ⚠️. Lệnh gọi script nào thì nó mở script đó ra xét. Đây là lớp chống nhầm, không phải sandbox.
+  - Có lệnh bọc `ssh` riêng: `"remote_shells": [["~/bin/box", "sh"]]` để `box sh '<lệnh>'` được xét như `ssh máy '<lệnh>'`.
 - **Cho phép hết lượt này** thì không hỏi nữa tới khi Claude trả lời xong: mọi lệnh đều chạy, kể cả xoá, push, gửi tin. Tin kết quả liệt kê những lệnh đã chạy như vậy. Luật `deny` của bạn vẫn có hiệu lực.
 - Tab đang mở sẵn conversation không hiện lượt này. Khi bạn gõ tiếp ở đó, Claude được báo phần đã bỏ lỡ. Muốn xem: bấm ⌘R trong app Claude Desktop, chỗ khác thì đóng conversation rồi mở lại.
 - `claude` lấy từ `claude_cmd` trong `config.json`, rồi `PATH`, rồi bản trong extension VS Code.
@@ -159,6 +161,7 @@ Mặc định việc tới hạn được đưa ra ở conversation tiếp theo 
 - Thay vì bấm, reply tin bằng `chạy`, `bỏ` hoặc `hoãn 17h`.
 - Nút không hiện được, hoặc 4 giờ không quyết gì, thì conversation trên máy lại đưa việc ra như trước.
 - Lượt chạy lỗi thì việc vẫn mở: reply `chạy` để thử lại.
+- **Không cần bấm:** `"task_approval": "auto"` thì việc tới giờ tự chạy, mỗi lúc một việc, chỉ gửi kết quả và những gì phải hỏi. Nên dùng kèm `"auto_allow": true`. Lượt lỗi không tự chạy lại.
 
 ### Chế độ vắng mặt
 
