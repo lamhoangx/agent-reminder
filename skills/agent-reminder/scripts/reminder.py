@@ -341,7 +341,7 @@ def chain_end(t, tasks):
 
 
 def chain_line(x):
-    return "%s %s [%s]%s" % (code(x["id"]), cut(x["title"], 80), x["status"], ": " + cut(x["result"], 300) if x.get("result") else "")
+    return "%s %s [%s]%s" % (code(x["id"]), cut(x["title"], 80), x["status"], ": " + in_line(x["result"], 300) if x.get("result") else "")
 
 
 def free_next(data, tid):
@@ -433,7 +433,7 @@ def detail(t):
     for key, label in (("context", "context"), ("check", "read check"), ("precheck", "precheck"), ("run", "run"),
                        ("skill", "skill"), ("result", "result")):
         if t.get(key):
-            rows.append("  %s: %s" % (label, t[key]))
+            rows.append("  %s: %s" % (label, t[key].replace("\n", "\n    ") if key == "result" else t[key]))
     if t.get("paused") and t["status"] in OPEN:
         rows.append("  paused: %s" % t["paused"]["reason"])
     for step, proof in t.get("checks", {}).items():
@@ -694,6 +694,8 @@ def check_button(t, revision):
 def close(a, status, ev, revision=None):
     tid = parse_code(a.id)
     text = getattr(a, "result", None) or getattr(a, "note", None)
+    if status == "done" and text:
+        text = result_lines(text)
     with store(write=True) as data:
         if not any(t["id"] == tid for t in data["tasks"]):
             w = load_json(WAITING, {"sessions": {}})
@@ -713,6 +715,12 @@ def close(a, status, ev, revision=None):
                 return
         t = find(data, a.id)
         check_button(t, revision)
+        # A conversation wrote this result and can write it again; a person's own words (terminal, bot) are taken as typed.
+        faults = shape_faults(text) if status == "done" and t["status"] in OPEN and (session_id() or PHONE_RUN) else []
+        if faults:
+            hook_log("done %s refused, result not in the phone's shape: %s" % (code(tid), faults[0][:120]))
+            die("%s is still open: its result does not fit the phone, where the user reads it.\n%s\nRun done again with the "
+                "same facts. %s" % (task_label(t), "\n".join("- " + x for x in faults), RESULT_HOW))
         asking = drop_task_waits(tid, ev, text)   # the task is settled: its question is moot
         if t["status"] not in OPEN:
             if asking:
@@ -1269,8 +1277,10 @@ def cmd_track(a):
         return
     ev, sid = d.get("hook_event_name"), d.get("session_id") or session_id()
     # A turn the user started from their phone (`carry`): only its permission requests matter here, `carry` does the rest.
-    if PHONE_RUN and ev in ("Stop", "PreToolUse") and approve_once():
-        return phone_decides(ev, sid, d)
+    if PHONE_RUN and ev in ("Stop", "PreToolUse") and approve_once() and phone_decides(ev, sid, d):
+        return
+    if PHONE_RUN and ev == "Stop":   # the turn ends here: its last reply is the Telegram message
+        phone_reshapes(sid, d)
     if ev != "PermissionRequest" if PHONE_RUN else not attended():
         return
     entry = remote = raw = None
@@ -1472,6 +1482,53 @@ def cut(s, n):
     """s on one line, at most n characters, ending in … when cut."""
     s = " ".join(str(s or "").split())
     return s if len(s) <= n else s[:n - 1].rstrip() + "…"
+
+
+# What a conversation writes for the phone goes through one set of rules (user 25/12/2026, on the result of AR338, one
+# paragraph of 600 characters: "the ideas apart, a bullet for each, a bullet one level down for an idea under another,
+# and no idea longer than two lines as shown"). Whoever writes such a text is told PHONE_SHAPE, and shape_faults() reads
+# it where it can still be written again: `done --result` from a conversation (close() refuses it) and the last reply of
+# a phone turn (phone_reshapes() sends it back). What a person types, or the bot passes on, goes as it is.
+IDEA_MAX = 80   # characters of one idea: two lines of a Telegram message on a phone, at about 40 a line
+PHONE_SHAPE = (
+    "the first line is the result in one sentence; after it one idea per line, each a bullet (`- `), and what belongs "
+    "under an idea as a bullet indented two spaces below it (`  - `); no line longer than %d characters, which is two "
+    "lines on the phone: put the rest under it as bullets of its own, never a paragraph" % IDEA_MAX)
+RESULT_HOW = (
+    "`--result` is what the user reads on a phone: " + PHONE_SHAPE + ". Start its first line with `OK:` or `FAILED:` "
+    "and write `\\n` between its lines: `--result \"OK: <the verdict>\\n- <an idea>\\n  - <what belongs under it>\"`.")
+ITEM = re.compile(r"([ \t]*)(?:[-*•◦+–]|\d+[.)])[ \t]+(?=\S)")   # a list line: its indent, then the mark
+
+
+def shape_faults(text):
+    """What in a text written for the phone breaks PHONE_SHAPE, in words for whoever wrote it; [] when it fits. The first
+    line may stand without a bullet (the result), and so may the last one when it asks the user something. A code block
+    is not read: what the user must copy stays as it is. A link counts as its words, Markdown marks as nothing."""
+    rows = [ln for ln in re.sub(r"```.*?(?:```|\Z)", "", text or "", flags=re.S).splitlines() if ln.strip()]
+    faults = []
+    for i, ln in enumerate(rows):
+        m = ITEM.match(ln)
+        idea = re.sub(r"\[([^\]\n]+)\]\(https?://[^)\s]+\)", r"\1", ln[m.end():] if m else ln)
+        idea = re.sub(r"\*\*|`", "", idea).strip()
+        asks = i == len(rows) - 1 and ("?" in ln or ln.lstrip().startswith("❓"))
+        wrong = (["is no bullet: start it with `- `, or with `  - ` under the idea it belongs to"] if i and not m and not asks else []) + \
+            (["has %d characters, %d at most: keep its main point there and put the rest under it as `  - ` lines"
+              % (len(idea), IDEA_MAX)] if len(idea) > IDEA_MAX else [])
+        if wrong:
+            faults.append("line %d (\"%s\") %s" % (i + 1, cut(idea, 30), "; it also ".join(wrong)))
+    return faults[:5] + (["and %d more lines" % (len(faults) - 5)] if len(faults) > 5 else [])
+
+
+def result_lines(s):
+    """A result as `done --result` takes it in one shell argument: `\\n` in front of a list line is a new line, so the
+    command itself stays on one line."""
+    return re.sub(r"[ \t]*\\n(?=[ \t]*(?:[-*•◦+–]|\d+[.)]|❓)[ \t])", "\n", s or "").strip()
+
+
+def in_line(s, n):
+    """A text of several list lines on one line of at most n characters: its ideas, "; " between them."""
+    rows = [ln for ln in str(s or "").splitlines() if ln.strip()]
+    return cut("; ".join((ln[m.end():] if (m := ITEM.match(ln)) else ln).strip() for ln in rows), n)
 
 
 NOTIFY_CMD = os.path.expanduser(os.environ.get("AGENT_REMINDER_NOTIFY_CMD") or load_config().get("notify_cmd") or "")
@@ -1747,7 +1804,7 @@ def task_message(t, ref):
         out.append("<blockquote expandable>%s</blockquote>" % tg(cut(run, QUOTE_MAX)))
     for x in not_passed(t, all_tasks()):
         out.append(L("• ⚠️ Comes after %s, which did not pass: %s", "• ⚠️ Nối sau %s, việc đó không đạt: %s") % (
-            tg_label(code(x["id"]), task_conv(x)), tg(cut(x.get("result") or x["status"], 160))))
+            tg_label(code(x["id"]), task_conv(x)), tg(in_line(x.get("result") or x["status"], 160))))
     if chk and chk.get("text"):
         out.append(L("• Last check: %s", "• Kiểm lần cuối: %s") % tg(cut(chk["text"], 120)))
     suffix = "v" + t["revision"][:12] if t.get("revision") else ""
@@ -2606,9 +2663,9 @@ PHONE_NOTE = (
     "only the label agent-reminder gave this conversation (repo {repo}, folder {folder}): answer a question about the "
     "label itself from this note, without searching agent-reminder's files, which are no part of this work (each search "
     "would ask the user's permission on the phone under a new code). They are not "
-    "at the terminal and see only the final reply of this turn, as a Telegram message on a phone. Shape it for that: the "
-    "first line is the result in one sentence; then at most 6 short bullet lines (`- `), one fact each; under about 700 "
-    "characters in all. No tables, no nested lists, no headings, no code block unless they must copy something; leave "
+    "at the terminal and see only the final reply of this turn, as a Telegram message on a phone. Shape it for that: "
+    + PHONE_SHAPE + ". At most 6 ideas, under about 700 characters in all. A reply that breaks this shape comes back to be "
+    "written again. No tables, no headings, no code block unless they must copy something; leave "
     "out file names, function names and the steps you took unless they asked. To ask them something, end the reply "
     "with one question, on its own line: the answer comes as their "
     "next message. Permission requests reach their phone with Allow / Deny buttons. They decide from one sentence and do not "
@@ -2619,7 +2676,7 @@ PHONE_NOTE = (
 TASK_NOTE = (
     " {code} is a follow-up task (details in the message). If the user wants it run: `/usr/bin/python3 {script} claim "
     "{code}`, do it, then `/usr/bin/python3 {script} done {code} --result \"<result>\"`. To postpone or drop it: `snooze` / "
-    "`cancel`.")
+    "`cancel`. " + RESULT_HOW)
 RUN_HOW = (
     "Claim it, read the details below, do what `run` says "
     "(load the `skill` it names, if any), then close it with done, or snooze it if it needs more waiting. {approval} "
@@ -2627,7 +2684,7 @@ RUN_HOW = (
     "request reaches their phone. Run claim separately. Stop as soon as the stated pass criteria are met. "
     "Reuse fresh evidence. Do not perform exploratory checks after success. Record completed steps with note. "
     "Never repeat a side effect without first verifying its outcome. Work this task turns up but does not cover: record it with "
-    "`add` before closing this one (it is linked by itself; `--after {{code}}` when it must wait for this one).")
+    "`add` before closing this one (it is linked by itself; `--after {{code}}` when it must wait for this one). " + RESULT_HOW)
 RUN_SAID = "The user approved follow-up task {code} on Telegram: run it now. " + RUN_HOW.format(approval="Approving the task")
 AUTO_SAID = (
     "Follow-up task {code} is due and started by itself; the user set due tasks to run without a tap and has not seen this "
@@ -2867,8 +2924,28 @@ def phone_prompt(said, n, e, t, fresh, new=False):
     return said + ("\n\n(%s)" % "\n".join(notes) if notes else "")
 
 
+def as_list(part):
+    """A Markdown list as Telegram shows one (it has no lists and prints "- " as typed): • for an idea, ◦ one step in for
+    each level under it. The level comes from the indents met, whatever their width."""
+    out, levels = [], []
+    for ln in part.split("\n"):
+        m = re.match(r"([ \t]*)[-*] +", ln)
+        if not m:
+            if ln.strip():   # other text ends the list
+                levels = []
+            out.append(ln)
+            continue
+        indent = len(m.group(1).expandtabs(4))
+        while levels and indent < levels[-1]:
+            levels.pop()
+        if not levels or indent > levels[-1]:
+            levels.append(indent)
+        out.append("   " * (len(levels) - 1) + ("◦ " if len(levels) > 1 else "• ") + ln[m.end():])
+    return "\n".join(out)
+
+
 def md_html(s):
-    """Claude's Markdown as Telegram HTML: code, bold, headings, links. Anything else stays as written."""
+    """Claude's Markdown as Telegram HTML: code, bold, headings, lists, links. Anything else stays as written."""
     out = []
     for i, part in enumerate(re.split(r"```[^\n]*\n?", s)):
         part = tg(part)
@@ -2877,8 +2954,7 @@ def md_html(s):
             continue
         part = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", part)
         part = re.sub(r"\*\*([^*\n]+)\*\*", r"<b>\1</b>", part)
-        part = re.sub(r"^#{1,6} +(.+)$", r"<b>\1</b>", part, flags=re.M)
-        part = re.sub(r"^(\s*)[-*] +", r"\1• ", part, flags=re.M)   # a Markdown list: Telegram shows "- " as typed
+        part = as_list(re.sub(r"^#{1,6} +(.+)$", r"<b>\1</b>", part, flags=re.M))
         out.append(re.sub(r"\[([^\]\n]+)\]\((https?://[^)\s\"]+)\)", r'<a href="\2">\1</a>', part))
     return "".join(out).strip()
 
@@ -2907,11 +2983,14 @@ def limits():
             for key, default in (("repeats", 3), ("permissions", 5), ("tools", 80))}
 
 
-def inactive(run):
+def run_gone(run):
+    """The carry of this run is not the one this hook works for, or it has ended."""
     worker = os.environ.get("AGENT_REMINDER_WORKER")
-    if worker and str(run.get("pid")) != worker:
-        return True
-    if run.get("pid") and not alive(run["pid"]):
+    return bool(worker and str(run.get("pid")) != worker or run.get("pid") and not alive(run["pid"]))
+
+
+def inactive(run):
+    if run_gone(run):
         return True
     if run.get("task"):
         task = next((t for t in load_json(STORE, {}).get("tasks", []) if t["id"] == run["task"]), None)
@@ -3166,6 +3245,34 @@ def phone_decides(ev, sid, d):
     hook_log("track session=%s %s decided for the user: %s" % ((sid or "?")[:8], ev, cut(q or picks, 100)))
     print(json.dumps({"decision": "block", "reason": GO_ON} if q else {"hookSpecificOutput": {
         "hookEventName": ev, "permissionDecision": "allow", "updatedInput": dict(d["tool_input"], answers=picks)}}, ensure_ascii=False))
+    return True
+
+
+SHAPE_BACK_MAX = 2   # replies of one phone turn sent back to be written again; the next one goes as it is
+RESHAPE = (
+    "The user has not seen this reply: it is the Telegram message they read on a phone, and it does not fit there.\n%s\n"
+    "Write the same reply again now and change only its shape: " + PHONE_SHAPE + ". A question to the user stays the last "
+    "line. Reply with that text alone, without a word about this note.")
+
+
+def phone_reshapes(sid, d):
+    """The reply that ends a phone turn is the message the user gets: one that breaks PHONE_SHAPE goes back to be written
+    again (the Stop hook blocks). Not when the run closed its task with a result: `carry` sends that instead, and `done`
+    read it. Returns True when it sent the reply back."""
+    faults = shape_faults(d.get("last_assistant_message"))
+    if not faults:
+        return False
+    with wait_store(write=True) as w:
+        run = (w.get("runs") or {}).get(PHONE_RUN)
+        if not run or run_gone(run) or run.get("stopped") or run.get("pause") or run.get("reshaped", 0) >= SHAPE_BACK_MAX:
+            return False
+        task = next((t for t in load_json(STORE, {}).get("tasks", []) if t["id"] == run.get("task")), None)
+        if task and task["status"] == "done" and task.get("result"):
+            return False
+        run["reshaped"] = run.get("reshaped", 0) + 1
+    hook_log("track session=%s Stop sent the reply back for its shape: %s" % ((sid or "?")[:8], faults[0][:120]))
+    print(json.dumps({"decision": "block", "reason": RESHAPE % "\n".join("- " + x for x in faults)}, ensure_ascii=False))
+    return True
 
 
 def task_note(t, ok):
@@ -3204,7 +3311,7 @@ def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=(), task=Non
             for d in denied[:3]]
     if whole:   # the chain ends here: its other results in the same message
         out += ["", L("🏁 The whole chain is closed (%d tasks):", "🏁 Cả chuỗi %d việc đã xong:") % (len(whole) + 1)] + \
-            ["• %s %s: %s" % (code(x["id"]), tg(cut(x["title"], TITLE_MAX)), tg(cut(x.get("result") or x["status"], 160))) for x in whole[-LINKED_MAX:]]
+            ["• %s %s: %s" % (code(x["id"]), tg(cut(x["title"], TITLE_MAX)), tg(in_line(x.get("result") or x["status"], 160))) for x in whole[-LINKED_MAX:]]
     if retry:
         out += ["", L("⏸ Retry the read checks below.", "⏸ Có thể kiểm tra lại bằng nút chỉ đọc bên dưới.")]
     elif task:

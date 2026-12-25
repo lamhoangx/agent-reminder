@@ -187,6 +187,24 @@ opens, before its prompt: seen 15/12 in VS Code) and then opens a tab whose firs
   lines (code and name; one line with repo, kind, how long and the `/done_AR…` link; the question), a repeat is one
   line under "Still waiting" without the question, names are cut to 48 characters (`NAME_MAX`). Every item keeps
   its `/done_AR…` link: a reply to the message is matched to the item by it.
+- **What a conversation writes for the phone has one shape** (user 25/12/2026: the result of AR338 arrived as one paragraph
+  of 600 characters; "the ideas apart, a bullet for each, a bullet one level down for an idea under another, no idea
+  longer than two lines as shown"). `PHONE_SHAPE`: the first line is the result; after it one idea per `- ` line, what
+  belongs under an idea as a `  - ` line below it, no line over `IDEA_MAX` (80) characters, which is two lines on a phone
+  at about 40 a line.
+  - Told to the writer: `PHONE_NOTE` (the reply of a phone turn) and `RESULT_HOW` (`--result`; in `TASK_NOTE`, `RUN_SAID`,
+    `AUTO_SAID` and SKILL.md section 3).
+  - Read where the text can still be written again (`shape_faults()`): `done --result` from a conversation
+    (`CLAUDE_CODE_SESSION_ID`, or a phone run) exits 2, names the lines and leaves the task open (`hook.log`: `done AR7
+    refused`); the Stop hook of a phone turn sends its last reply back (`phone_reshapes()`, `RESHAPE`, at most
+    `SHAPE_BACK_MAX` = 2 a turn, then it goes as it is; `hook.log`: `Stop sent the reply back for its shape`), unless the
+    run closed its task: the message is then that result.
+  - Not read: what a person types (`done` at a terminal, `/done AR7 …` through the bot), a code block, the script's own
+    lines. The first line needs no bullet, nor does a last line that asks the user something. A link counts as its words.
+  - `--result` takes `\n` in front of a bullet as a new line (`result_lines()`): the command stays on one line, so the
+    `done AR7:*` rule of a phone run still matches it.
+  - `md_html()` shows the list as `•` and, one step in for each level, `◦` (`as_list()`). Where a result stands in one
+    line (the list of a chain, a linked task in `show`), its ideas are joined by "; " (`in_line()`).
 - Merging: a notify run that already has a message going to a channel (the default channel or a route) also takes that
   channel's conversations close to their next reminder: next reminder ≤ `PULL_AHEAD_MIN` (10) minutes away, waiting ≥
   `PULL_FLOOR_MIN` (5) minutes, the 10-minute spacing still holds. The floor equals the first reminder, so a first reminder

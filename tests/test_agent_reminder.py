@@ -1900,6 +1900,62 @@ class Phone(HookCase):
         rem = load("reminder")
         self.assertEqual(rem.md_html("## Done\n**3** of `a<b`\n```sh\nls **x**\n```\n[log](https://x.y/z)"),
                          '<b>Done</b>\n<b>3</b> of <code>a&lt;b</code>\n<pre>ls **x**</pre>\n<a href="https://x.y/z">log</a>')
+        self.assertEqual(rem.md_html("OK: 0 crashes\n- release 3.2.0\n  - 24 hours of data\n      - from 11/12\n  * no NPE\n- next: 3.3.0\nBye\n  - alone"),
+                         "OK: 0 crashes\n• release 3.2.0\n   ◦ 24 hours of data\n      ◦ from 11/12\n   ◦ no NPE\n• next: 3.3.0\nBye\n• alone")
+
+    PARAGRAPH = "OK: " + "the file has one entry and it matches the line of the day before; " * 4
+
+    def test_what_fits_the_phone(self):
+        """User 25/12/2026, on the result of AR338, one paragraph of 600 characters: a bullet for each idea, a bullet one
+        level down for an idea under another, no idea over two lines as shown."""
+        rem = load("reminder")
+        for text in ("Done, 12 tests pass.", "Built.\n\nPush it?", "Done.\n❓ Which account is yours?", "- a\n- b",
+                     "OK: 0 crashes\n- release 3.2.0\n  - 24 hours of data\n1. then this", "Run this:\n```\n" + "x" * 200 + "\n```",
+                     "- **bold** `code` [the log](https://x.y/" + "z" * 90 + ")", "", None):
+            self.assertEqual(rem.shape_faults(text), [], text)
+        (fault,) = rem.shape_faults(self.PARAGRAPH)
+        self.assertTrue(fault.startswith('line 1 ("OK: the file has one entry an…") has %d characters, 80 at most' % len(self.PARAGRAPH.strip())), fault)
+        (fault,) = rem.shape_faults("Sent.\nSee the log.\n- fine")
+        self.assertTrue(fault.startswith('line 2 ("See the log.") is no bullet'), fault)
+        (fault,) = rem.shape_faults("A.\n" + "b" * 81 + "\nC?")                 # the last line asks: it needs no bullet
+        self.assertIn("is no bullet: ", fault)
+        self.assertIn("; it also has 81 characters", fault)
+        self.assertEqual(rem.shape_faults("x\n" + "y\n" * 8 + "- z")[5:], ["and 3 more lines"])
+        self.assertEqual(rem.result_lines(r"OK: fine\n- a\n  - b \n- c:\new\n❓ which?"), "OK: fine\n- a\n  - b\n- c:\\new\n❓ which?")
+        self.assertEqual(rem.in_line("OK: fine\n- a - b\n  - c", 40), "OK: fine; a - b; c")
+        self.assertIn(rem.PHONE_SHAPE, rem.PHONE_NOTE)                           # whoever writes for the phone is told the shape
+        for told in (rem.TASK_NOTE, rem.RUN_SAID.format(code="AR1"), rem.AUTO_SAID.format(code="AR1")):
+            self.assertIn(rem.RESULT_HOW, told)
+
+    def test_a_reply_that_does_not_fit_the_phone_is_written_again(self):
+        self.phone_turn()
+        stop = lambda text: self.run_r("track", stdin=json.dumps(
+            {"hook_event_name": "Stop", "session_id": "aaaa1111", "last_assistant_message": text})).stdout
+        self.assertEqual(stop("Sent.\n- to the team\n  - 3 people\nSend the next one too?"), "")
+        for _ in range(2):
+            out = json.loads(stop(self.PARAGRAPH))
+            self.assertEqual(out["decision"], "block")
+            self.assertIn("- line 1 (", out["reason"])
+            self.assertIn("no line longer than 80 characters", out["reason"])
+        self.assertEqual(stop(self.PARAGRAPH), "")                               # written twice: now it goes as it is
+        self.assertEqual(self.waiting()["runs"]["aaaa1111"]["reshaped"], 2)
+        self.assertIn("Stop sent the reply back for its shape", (self.home / "hook.log").read_text())
+
+    def test_what_is_not_written_again(self):
+        stop = lambda text: self.run_r("track", stdin=json.dumps(
+            {"hook_event_name": "Stop", "session_id": "aaaa1111", "last_assistant_message": text})).stdout
+        self.assertEqual(stop(self.PARAGRAPH), "")                               # a conversation at the computer: not a phone turn
+        self.once()
+        state = self.waiting()
+        state["runs"]["aaaa1111"]["task"] = 7
+        (self.home / "waiting.json").write_text(json.dumps(state))
+        tasks = lambda **fields: (self.home / "tasks.json").write_text(json.dumps({"next_id": 8, "tasks": [
+            dict({"id": 7, "title": "x", "phone_run": {"pid": os.getpid()}}, **fields)]}))
+        tasks(status="done", result="OK: 0 crashes")
+        self.assertEqual(stop(self.PARAGRAPH), "")                               # the run closed its task: the result is the message
+        tasks(status="running")
+        self.assertIn("go on now", json.loads(stop(self.PARAGRAPH + "\nShould I fix B too?"))["reason"])   # not the last reply yet
+        self.assertIn("change only its shape", json.loads(stop(self.PARAGRAPH))["reason"])
 
 
 class Approval(HookCase):
@@ -2525,6 +2581,47 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         log = (self.home / "notify.log").read_text()
         self.assertIn("via=closed:edit ids=[1] sessions=[] ok=False message to edit not found", log)
         self.assertIn("via=closed ids=[1] sessions=[] ok=True", log)
+
+    PARAGRAPH = Phone.PARAGRAPH
+    LISTED = r"OK: 0 crashes\n- release 3.2.0\n  - 24 hours of data"
+
+    def test_a_result_a_conversation_wrote_must_fit_the_phone(self):
+        """25/12/2026: the result of AR338 reached the phone as one paragraph of 600 characters."""
+        self.task()
+        self.task("Second")
+        self.run_r("done", "AR2", "--result", self.PARAGRAPH)                 # a person's own words (terminal, the bot): as typed
+        self.assertEqual(self.tasks()[1]["result"], self.PARAGRAPH.strip())
+        self.env["CLAUDE_CODE_SESSION_ID"] = "ffff6666"
+        self.run_r("claim", "AR1")
+        err = self.run_r("done", "AR1", "--result", self.PARAGRAPH, status=2).stderr
+        self.assertIn("AR1 (Re-check crashes) is still open", err)
+        self.assertIn('- line 1 ("OK: the file has one entry an…") has', err)
+        self.assertIn("write `\\n` between its lines", err)
+        self.assertEqual(self.tasks()[0]["status"], "running")
+        self.assertIn("done AR1 refused", (self.home / "hook.log").read_text())
+        self.run_r("done", "AR1", "--result", self.LISTED)
+        self.assertEqual(self.tasks()[0]["result"], "OK: 0 crashes\n- release 3.2.0\n  - 24 hours of data")
+        self.assertIn("  result: OK: 0 crashes\n    - release 3.2.0\n      - 24 hours of data", self.run_r("show", "AR1").stdout)
+
+    def test_a_result_reaches_the_phone_as_a_list(self):
+        self.failed_run()
+        self.env["CLAUDE_CODE_SESSION_ID"] = "ffff6666"
+        self.run_r("claim", "AR1")
+        self.run_r("done", "AR1", "--result", self.LISTED)
+        msg = self.wait_sent(3)[2][1]
+        self.assertTrue(msg.endswith("\n\nOK: 0 crashes\n• release 3.2.0\n   ◦ 24 hours of data"), msg)
+
+    def test_a_run_from_the_phone_closes_with_a_list_too(self):
+        self.task()
+        self.run_r("notify")
+        self.agent_does("claim AR1", "done AR1 --result '%s'" % self.PARAGRAPH, "done AR1 --result '%s'" % self.LISTED)
+        self.run_r("answer", "AR1", "--pick", "run")
+        self.assertEqual(self.wait_sent(2)[1][1].count("the file has one entry"), 0)
+        self.assertEqual(self.tasks()[0]["status"], "pending")                 # the paragraph was refused, so nothing after it ran
+        self.agent_does("claim AR1", "done AR1 --result '%s'" % self.LISTED)
+        self.run_r("say", "--text=run", "--replied=⏰ AR1 · Re-check crashes")
+        self.assertIn("\n\nOK: 0 crashes\n• release 3.2.0\n   ◦ 24 hours of data\n", self.wait_sent(3)[2][1])
+        self.assertEqual(self.tasks()[0]["status"], "done")
 
     def test_run_twice_is_refused_while_it_runs(self):
         self.task()
