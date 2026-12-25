@@ -9,7 +9,7 @@ Nhắc việc cho AI agent trong [Claude Code](https://claude.com/claude-code). 
 ## Làm được gì
 
 - **Việc chờ.** Agent xong một việc mà kết quả chỉ kiểm được sau (log ngày mai, CI, rollout, bạn thử trên máy) thì ghi lại kèm đủ ngữ cảnh. Tới hạn, phiên mới mở sẽ hỏi bạn **Chạy / Hoãn / Bỏ**, sau khi làm xong việc của chính nó. Bạn chưa duyệt thì không có gì chạy.
-- **Conversation đang chờ bạn.** Conversation dừng lại hỏi bạn (câu hỏi, hộp chọn, xin quyền) mà bạn chưa trả lời. Phiên mới mở sẽ nhắc một dòng ở cuối, khi đã xong việc của chính nó, không chen vào giữa lúc đang làm.
+- **Conversation đang chờ bạn.** Conversation dừng lại hỏi bạn (câu hỏi, hộp chọn, xin quyền) mà bạn chưa trả lời. Phiên mới mở sẽ nhắc bằng một danh sách ngắn ở cuối, mỗi conversation một dòng, khi đã xong việc của chính nó, không chen vào giữa lúc đang làm.
 - **Mỗi mục một mã**, luôn kèm tên conversation: `AR7 (Sửa lỗi đăng nhập)`. Nói "AR7 xong" trong phiên nào cũng đóng được.
 - **Điện thoại (tuỳ chọn).** Nhắc qua Telegram khi không mở phiên nào, và trả lời từ điện thoại (chế độ vắng mặt).
 

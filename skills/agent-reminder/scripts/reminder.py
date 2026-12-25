@@ -911,16 +911,14 @@ def drop_old_waiting(w):
 # AR137 was answered, although the text said "once only" (AR122): an instruction read once at session start is
 # re-applied to every finished reply; a note at the right prompt is not.
 RELAY_USED = ("[agent-reminder] This conversation already had its one turn to tell the user about the other "
-              "conversations waiting (the line at the end of the reply that finished the work). Do not write that line "
-              "again: the session-start list is old now. Only if the user asks what is waiting: run "
+              "conversations waiting (the list at the end of the reply that finished the work). Do not write that list "
+              "again: what the session start listed is old now. Only if the user asks what is waiting: run "
               "`/usr/bin/python3 %s waiting`." % SCRIPT)
 
 
 def relays_wait(msg, other_codes=()):
-    """True when the last 3 lines of a message (outside code) relay another conversation's wait (is_relay_line)."""
-    body = re.sub(r"```.*?```", "", msg or "", flags=re.S)
-    lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
-    return any(is_relay_line(re.sub(r"`[^`]*`|https?://\S+", "", ln), other_codes) for ln in lines[-3:])
+    """True when the last 3 lines of a message (outside code: tail_rows) relay another conversation's wait."""
+    return any(relay for _, _, relay in tail_rows(msg, other_codes))
 
 
 def wait_store(write=False):
@@ -954,14 +952,36 @@ def is_relay_line(line, other_codes=()):
     return bool(codes & set(other_codes)) or bool(codes and RELAY_WORDS.search(line))
 
 
-def ask_text(msg, other_codes=()):
-    """The question the user must answer at the end of a message (last 3 lines, outside code), or None.
-    A line that only relays another conversation's wait (is_relay_line) is not a question of this session."""
+# User 25/12/2026: the notice is a short list, a header line and one item per conversation; four conversations run
+# together in one line could not be taken in at a glance. The header holds no AR code, and an item can name a task's
+# code (a wait tagged "(task)" is not in other_codes) and ask by its words ("- AR403 (…): chờ bạn duyệt kế hoạch"):
+# read line by line, both would pass for this session's own question, and three items would push its own last lines
+# out of the 3 that are read. So the list is recognized as a whole and counts as one line.
+RELAY_ITEM = re.compile(r"(?:[-*•–+]\s+|\d+[.)]\s+)?[*_`]*%s\d+\b" % CODE_PREFIX, re.I)
+
+
+def tail_rows(msg, other_codes=()):
+    """The last 3 lines of a message outside code blocks, each as (line, line without `code` and URLs, it relays
+    another conversation's wait). A relay list is one row: its header, a line that ends with ":" and holds
+    RELAY_WORDS ("Cuộc khác đang chờ bạn:"), also stands for the lines under it that start with an AR code."""
     body = re.sub(r"```.*?```", "", msg or "", flags=re.S)
     lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
-    for ln in reversed(lines[-3:]):
+    rows, in_list = [], False
+    for i, ln in enumerate(lines):
+        if in_list and RELAY_ITEM.match(ln):
+            continue
         bare = re.sub(r"`[^`]*`|https?://\S+", "", ln)
-        if is_relay_line(bare, other_codes):
+        in_list = bool(bare.rstrip("*_ ").endswith(":") and RELAY_WORDS.search(bare)
+                       and i + 1 < len(lines) and RELAY_ITEM.match(lines[i + 1]))
+        rows.append((ln, bare, in_list or is_relay_line(bare, other_codes)))
+    return rows[-3:]
+
+
+def ask_text(msg, other_codes=()):
+    """The question the user must answer at the end of a message (last 3 lines, outside code: tail_rows), or None.
+    A line or a list that only relays other conversations' waits is not a question of this session."""
+    for ln, bare, relay in reversed(tail_rows(msg, other_codes)):
+        if relay:
             continue
         own = QUOTED.sub("", bare)   # only the words this message wrote itself can ask
         if "?" in own or asks_by_words(own):
@@ -3461,11 +3481,12 @@ def hook_text(fresh, recent, upcoming, waits, ref):
         rows.append("[agent-reminder] Other conversations stopped and are waiting for the user's decision (%d):" % len(waits))
         rows += ["- " + wait_line(e, ref) for e in waits[:5]]
         rows.append("At the END of the first reply that finishes the user's request, once only: run `/usr/bin/python3 {0} "
-                    "waiting` (the list above may be old) and add one last line, `Other conversations waiting for you:` "
-                    "(in the user's language, e.g. `Cuộc khác đang chờ bạn:`), then each conversation it still lists as "
-                    "`AR12 (conversation name)` and what it asks, in a few words. None left: write nothing about them. "
-                    "Do not copy the whole question and do not end the line with a question mark: it is a notice, not a "
-                    "question of this session (the hook will not track that line as a waiting question). "
+                    "waiting` (the list above may be old) and close the reply with a short list: the line `Other "
+                    "conversations waiting for you:` (in the user's language, e.g. `Cuộc khác đang chờ bạn:`), then one "
+                    "`- ` list item for each conversation it still lists, each on a line of its own: `AR12 (conversation "
+                    "name)`, a colon, what it asks in a few words. Never run them together in one line. None left: write "
+                    "nothing about them. Do not copy the whole question and end no item with a question mark: the list "
+                    "is a notice, not a question of this session (the hook will not track it as a waiting question). "
                     "User says \"AR… done\": `/usr/bin/python3 {0} done AR… --result \"<user's words>\"`; \"stop reminding AR…\": "
                     "`/usr/bin/python3 {0} waiting --clear AR…` (a code tagged \"(task)\" means the task stays open, only the "
                     "conversation's reminder stops).".format(SCRIPT))

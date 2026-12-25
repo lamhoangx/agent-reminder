@@ -57,15 +57,23 @@ A task `running` for more than 6 hours counts as stuck and is offered again. A t
 | `PreToolUse` AskUserQuestion (a choice box is open) | waiting: question |
 | `Notification` permission_prompt / elicitation_dialog | waiting: permission (a choice box also sends one about 6 s after it opens: the question wait recorded by `PreToolUse` stays) |
 | The user types (`UserPromptSubmit`), answers the choice box (`PostToolUse`), closes the session (`SessionEnd`), a `Stop` with no question | no longer waiting |
-- The line relaying another conversation (the last line of the reply that finishes the session's own work, `Other
-  conversations waiting for you: …`; it was the first line of the first reply until 16/12/2026) is not a question of the session writing it. If it
+- The notice relaying other conversations closes the reply that finishes the session's own work: the line `Other
+  conversations waiting for you:`, then one `- ` list item per conversation, `AR12 (conversation name): what it asks`. It
+  was one line until 25/12/2026 (the user could not take in four conversations run together in one line) and the first
+  line of the first reply until 16/12/2026. It is not a question of the session writing it. If it
   counted, every relay line would become a new waiting conversation and the next session would relay it again, without end.
   `is_relay_line` skips a line holding the AR code of another waiting conversation, or an AR code together with "another
   conversation" / "asked … ago" / "is waiting for you" / "(conversation …" (and the Vietnamese "conversation khác" / "đang chờ" /
   "hỏi … trước").
-- That line is written once per conversation. `waiting.json` key `relays` keeps the sessions whose start listed waiting
-  conversations: `told` at `SessionStart`, `used` at the first `Stop` with no question or with a relay line in its last 3
-  lines (`relays_wait`), then the next `UserPromptSubmit` of that session prints `RELAY_USED` (do not write the line again)
+- The list is skipped as a whole (`tail_rows`): its header (a line ending with `:` that holds those relay words, right
+  above a line starting with an AR code) and the lines under it that start with an AR code, with or without a list
+  mark. Line by line it would not hold: the header has no AR code ("Cuộc khác đang chờ bạn trả lời:" asks by its words),
+  and an item can name a task's code (a wait tagged "(task)" is not among the conversation codes) with words that ask
+  ("- AR403 (…): chờ bạn duyệt kế hoạch"). The whole list counts as one of the last 3 lines, so a question of the
+  session's own right above it is still found.
+- That notice is written once per conversation. `waiting.json` key `relays` keeps the sessions whose start listed waiting
+  conversations: `told` at `SessionStart`, `used` at the first `Stop` with no question or with a relay line or list in its
+  last 3 lines (`relays_wait`), then the next `UserPromptSubmit` of that session prints `RELAY_USED` (do not write the list again)
   and drops the entry; a scheduled run or a run tab drops it at once. 16/12/2026 a session read "once only" at its start and
   still repeated the line in 5 replies over 5 hours, 4 after the other conversation was answered (AR122). `hook.log`:
   `Stop relay used`, `UserPromptSubmit relay notice`.
