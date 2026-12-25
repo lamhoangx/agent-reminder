@@ -718,19 +718,44 @@ def close(a, status, ev, revision=None):
                 return
             die("%s is already %s" % (task_label(t), t["status"]))
         t["status"] = status
-        t.pop("paused", None)
+        failed = t.pop("paused", None)
         t["closed_at"] = now().isoformat()
         if status == "done":
             t["result"] = text
         log_event(t, ev, text)
         freed, whole = free_next(data, tid), chain_end(t, all_tasks(data))
     print("%s → %s: %s" % (task_label(t, titled=True), L(status, {"done": "xong", "cancelled": "bỏ"}[status]), t["title"]))
+    if failed and tell_phone_closed(t, failed):
+        print(L("Told the phone: its last message said this task could not run and was still open.",
+                "Đã báo về điện thoại: tin trước đó ở đó nói việc này không chạy được và vẫn mở."))
     if freed:
         print(L("Next: %s.", "Việc kế tiếp: %s.") % ", ".join(task_label(x) for x in freed))
     if whole:
         print(L("The whole chain is closed:", "Cả chuỗi đã xong:") + "\n" + "\n".join("- " + chain_line(x) for x in whole[-LINKED_MAX:]))
     if asking:
         print("Stopped reminding the conversations asking about this task: %s." % ", ".join(asking))
+
+
+def tell_phone_closed(t, failed):
+    """A run from the phone failed, so the last message there says "could not run the task … still open: reply run to try
+    again", and now a conversation at the computer closed the task: one message says so, or the failure stays the phone's
+    last word about a task that passed (user 25/12/2026, AR338). `failed`: the task's `paused` record. Nothing is sent
+    when the phone already hears of it: the run's own `done` (carry sends its result) or the bot's (it shows this
+    command's output). Returns True when the message went out."""
+    cwd = (t.get("origin") or {}).get("cwd")
+    argv = channel(cwd)
+    if PHONE_RUN or not session_id() or not argv:
+        return False
+    done, at = t["status"] == "done", tg_when(failed["at"], now())
+    out = ["%s <b>%s</b>" % ("✅" if done else "🗑", tg_label(code(t["id"]), t["title"])),
+           "• <code>%s</code> · %s" % (tg((t.get("origin") or {}).get("repo") or os.path.basename(cwd or "") or "?"), (
+               L("done at the computer, after the run that failed at %s", "đã xong trên máy tính, sau lượt hỏng lúc %s") if done else
+               L("dropped at the computer, after the run that failed at %s", "đã bỏ trên máy tính, sau lượt hỏng lúc %s")) % at)]
+    if done and t.get("result"):
+        out += ["", md_html(t["result"][:PHONE_REPLY_MAX])]
+    ok, said = send(argv + ["--html", "\n".join(out)])
+    notify_log(now(), [t["id"]], [], ok, said, via="closed")
+    return ok
 
 
 def cmd_done(a):

@@ -2192,6 +2192,40 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.agent_does("claim AR1", "done AR1 --result OK")
         self.run_r("say", "--text=chạy lại", "--replied=⏰ AR1 · Re-check crashes")
         self.assertIn("ran the follow-up task", self.wait_sent(3)[2][1])
+        time.sleep(0.5)
+        self.assertEqual(len(self.wait_sent(3)), 3)                            # the run's own `done`: its result is the message
+
+    def failed_run(self):
+        self.task()
+        self.run_r("notify")
+        self.agent_does("claim AR1")
+        self.env["FAKE_REPLY"] = "crash"
+        self.run_r("answer", "AR1", "--pick", "run")
+        self.assertIn("reply \"run\" to try again", self.wait_sent(2)[1][1])
+
+    def test_a_failed_run_closed_at_the_computer_is_told_to_the_phone(self):
+        """25/12/2026: AR338 failed on the phone, a conversation at the computer ran and closed it, and the last message
+        on the phone still said it could not run and was open."""
+        self.failed_run()
+        self.env["CLAUDE_CODE_SESSION_ID"] = "ffff6666"                        # a conversation at the computer takes it
+        self.run_r("claim", "AR1")
+        self.assertIn("Told the phone", self.run_r("done", "AR1", "--result", "OK: 0 crashes").stdout)
+        msg = self.wait_sent(3)[2][1]
+        self.assertTrue(msg.startswith("✅ <b>AR1 (Re-check crashes)</b>\n• <code>repo</code> · done at the computer, after the run that failed at "), msg)
+        self.assertTrue(msg.endswith("\n\nOK: 0 crashes"), msg)
+
+    def test_a_failed_run_dropped_at_the_computer_or_closed_by_the_bot(self):
+        self.failed_run()
+        self.assertNotIn("Told the phone", self.run_r("done", "AR1", "--result", "OK").stdout)   # the bot shows that line itself
+        self.task("Second")
+        self.edit(1, paused={"at": datetime.now().astimezone().isoformat(), "reason": "boom", "session": "x"})
+        self.env["CLAUDE_CODE_SESSION_ID"] = "ffff6666"
+        self.assertIn("Told the phone", self.run_r("cancel", "AR2", "--note", "not needed").stdout)
+        sent = self.wait_sent(3)
+        self.assertEqual(len(sent), 3)
+        self.assertTrue(sent[2][1].startswith("🗑 <b>AR2 (Second)</b>\n• <code>repo</code> · dropped at the computer, after the run that failed at "), sent[2][1])
+        self.task("Third")                                                    # never failed on the phone: nothing to correct there
+        self.assertNotIn("Told the phone", self.run_r("done", "AR3", "--result", "OK").stdout)
 
     def test_run_twice_is_refused_while_it_runs(self):
         self.task()
