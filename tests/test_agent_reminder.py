@@ -1182,6 +1182,8 @@ if reply == "no turn":
 if reply == "unanswered":   # what the PermissionRequest hook does when nobody answers: marks the run, interrupts the turn
     w = json.load(open(home + "/waiting.json"))
     w["runs"][os.environ["AGENT_REMINDER_PHONE"]]["stopped"] = "AR9"
+    if os.environ.get("FAKE_ASK"):   # ask_remote also keeps what was asked
+        w["runs"][os.environ["AGENT_REMINDER_PHONE"]]["ask"] = json.loads(os.environ["FAKE_ASK"])
     json.dump(w, open(home + "/waiting.json", "w"))
     print(json.dumps({"type": "result", "is_error": True, "subtype": "error_during_execution", "permission_denials": []}))
     sys.exit(1)
@@ -1558,7 +1560,10 @@ class Phone(HookCase):
         self.wait_sent(1)
         self.run_r("waiting", "--clear", "AR1")                              # no answer: cleared, or AWAY_WAIT_MIN passed
         self.assertEqual(self.finish(p)["hookSpecificOutput"]["decision"]["interrupt"], True)
-        self.assertEqual(self.waiting()["runs"]["aaaa1111"]["stopped"], "AR1")   # carry says why the turn ended
+        run = self.waiting()["runs"]["aaaa1111"]
+        self.assertEqual(run["stopped"], "AR1")                              # carry says why the turn ended, and what was asked
+        self.assertEqual({k: run["ask"][k] for k in ("kind", "text", "end")}, {"kind": "permission", "text": "Push the branch", "end": "cleared"})
+        self.assertTrue(run["ask"]["since"])
         self.assertEqual(self.waiting()["sessions"], {})
         late = self.finish(self.permission())                                # one made in parallel: no new ask, no new code
         self.assertEqual(late["hookSpecificOutput"]["decision"]["interrupt"], True)
@@ -1570,9 +1575,33 @@ class Phone(HookCase):
         self.env["FAKE_REPLY"] = "unanswered"
         self.say("AR1 go")
         (msg,) = self.wait_sent(1)
-        self.assertIn("Stopped at AR9: that request got no answer", msg[1])
+        self.assertIn("Stuck: request AR9 got no answer, so it stopped.", msg[1])
         self.assertNotIn("error_during_execution", msg[1])
         self.assertEqual(self.waiting().get("runs"), {})
+
+    def test_a_turn_ended_for_no_answer_says_what_was_asked(self):
+        """25/12/2026: "Stopped at AR389: that request got no answer, so the turn ended there" named a code the user had not
+        dealt with and nothing of what it asked."""
+        rem, asked = load("reminder"), (datetime.now().astimezone() - timedelta(hours=4, seconds=5)).isoformat()
+        ask = {"kind": "permission", "text": "Read the bot's log on the server", "since": asked, "number": 2, "end": "late"}
+        self.assertEqual(rem.unanswered({"stopped": "AR9", "code": 1, "ask": ask}, 1).splitlines(), [
+            "⏹ Stuck: it waited 4 hours for you to allow a step and got no answer, so it stopped.",
+            "- Asked at %s in the message \"AR1 · Permission #2\"; its buttons no longer work" % rem.tg_when(asked, rem.now()),
+            "- The step it asked for: Read the bot's log on the server",
+            "- That step did not run"])
+        unsent = rem.unanswered({"stopped": "?", "code": 1, "ask": dict(ask, end="unsent")}, 1)
+        self.assertIn("its request for permission could not be sent to your phone", unsent)
+        self.assertNotIn("Asked at", unsent)                                  # there is no message to point at
+        question = rem.unanswered({"stopped": "AR9", "code": 1, "ask": dict(ask, kind="question", number=None, end="cleared")}, 1)
+        self.assertIn("its question was taken back before you answered", question)
+        self.assertIn("in the message \"AR9\"", question)
+        self.assertNotIn("did not run", question)
+        self.conversation()
+        self.env.update(FAKE_REPLY="unanswered", FAKE_ASK=json.dumps(ask))
+        self.say("AR1 go")
+        (msg,) = self.wait_sent(1)
+        self.assertIn("⏹ Stuck: it waited 4 hours for you to allow a step", msg[1])
+        self.assertIn("• The step it asked for: Read the bot's log on the server", msg[1])
 
     def test_claude_is_found_on_path_when_the_config_names_none(self):
         (self.home / "config.json").unlink()
@@ -2444,8 +2473,7 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.assertIn("approved follow-up task AR1", call["prompt"])
         self.assertIn("Count the crashes. Pass: 0.", call["prompt"])
         self.assertNotIn("can no longer be opened", call["prompt"])
-        self.assertTrue(result.startswith("▶️ <b>AR1 (Re-check crashes)</b>"), result)
-        self.assertIn("ran the follow-up task", result)
+        self.assertTrue(result.startswith("▶️ <b>AR1</b>\n• Re-check crashes\n• <code>repo</code> · ran the follow-up task\n"), result)
         self.assertIn("✅ The task is done.", result)
         t = self.tasks()[0]
         self.assertEqual(t["status"], "done")
@@ -2455,6 +2483,20 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         second = self.wait_sent(3) and self.calls()[1]["argv"]
         self.assertEqual(second[second.index("--resume") + 1], argv[argv.index("--session-id") + 1])
 
+    def test_a_message_about_a_run_shows_the_whole_title(self):
+        """25/12/2026: the head of a failed run was "⚠️ AR300 (" and the title cut at 48 characters: the title stood where a
+        conversation name goes and was cut like one, so the message did not say which task it was."""
+        rem, title = load("reminder"), "Re-check the crash numbers of release 3.2.0 after a full day of data"
+        t = {"id": 300, "title": title, "status": "pending", "due": rem.now().isoformat(),
+             "origin": {"title": "Release 3.2.0", "repo": "repo"}}
+        self.assertGreater(len(title), rem.NAME_MAX)
+        head = ["<b>AR300 (Release 3.2.0)</b>", "• " + title]
+        failed = rem.phone_message(300, {"session": "aaaa1111", "title": title, "repo": "repo"}, "boom", ok=False, task=t).splitlines()
+        self.assertEqual(failed[:3], ["⚠️ " + head[0], head[1], "• <code>repo</code> · could not run the task"])
+        self.assertEqual(rem.task_message(t, rem.now())[0].splitlines()[:2], ["⏰ " + head[0], head[1]])   # as its due message
+        held = rem.held_message(300, {"session": "aaaa1111", "title": title, "repo": "repo"}, "5-hour limit", rem.now(), t)
+        self.assertEqual(held.splitlines()[:2], ["💤 " + head[0], head[1]])
+
     def test_failed_run_goes_back_to_pending_and_can_be_run_again(self):
         self.task()
         self.run_r("notify")
@@ -2463,7 +2505,8 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.run_r("answer", "AR1", "--pick", "run")
         result = self.wait_sent(2)[1][1]
         self.assertIn("could not run the task", result)
-        self.assertIn("reply \"run\" to try again", result)
+        self.assertTrue(result.endswith("\n\n👉 Still open: reply \"run\" to try again, or tap /done_AR1 if it is done."), result)
+        self.assertEqual(result.count("👉"), 1)                               # one next step, not "reply to go on" as well
         t = self.tasks()[0]
         self.assertEqual(t["status"], "pending")
         self.assertTrue(t["phone_asked_at"] and "claimed" not in t and "phone_run" not in t)
@@ -2491,7 +2534,7 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.run_r("claim", "AR1")
         self.assertIn("Told the phone", self.run_r("done", "AR1", "--result", "OK: 0 crashes").stdout)
         msg = self.wait_sent(3)[2][1]
-        self.assertTrue(msg.startswith("✅ <b>AR1 (Re-check crashes)</b>\n• <code>repo</code> · done at the computer, after the run that failed at "), msg)
+        self.assertTrue(msg.startswith("✅ <b>AR1</b>\n• Re-check crashes\n• <code>repo</code> · done at the computer, after the run that failed at "), msg)
         self.assertTrue(msg.endswith("\n\nOK: 0 crashes"), msg)
 
     def test_a_task_a_usage_limit_stopped_is_taken_over_at_the_computer(self):
@@ -2537,7 +2580,7 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.assertIn("Told the phone", self.run_r("cancel", "AR2", "--note", "not needed").stdout)
         sent = self.wait_sent(3)
         self.assertEqual(len(sent), 3)
-        self.assertTrue(sent[2][1].startswith("🗑 <b>AR2 (Second)</b>\n• <code>repo</code> · dropped at the computer, after the run that failed at "), sent[2][1])
+        self.assertTrue(sent[2][1].startswith("🗑 <b>AR2</b>\n• Second\n• <code>repo</code> · dropped at the computer, after the run that failed at "), sent[2][1])
         self.task("Third")                                                    # never failed on the phone: nothing to correct there
         self.assertNotIn("Told the phone", self.run_r("done", "AR3", "--result", "OK").stdout)
 
@@ -2564,7 +2607,7 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.assertIn("Told the phone", self.run_r("done", "AR1", "--result", "OK: 0 crashes").stdout)
         args = self.wait_sent(3)[2]
         self.assertEqual(args[:3], ["--edit", "77@-1001", "--html"])
-        self.assertTrue(args[3].startswith("✅ <b>AR1 (Re-check crashes)</b>\n") and args[3].endswith("\n\nOK: 0 crashes"), args[3])
+        self.assertTrue(args[3].startswith("✅ <b>AR1</b>\n• Re-check crashes\n") and args[3].endswith("\n\nOK: 0 crashes"), args[3])
         time.sleep(0.3)
         self.assertEqual(len(self.wait_sent(3)), 3)                            # and no second message
         self.assertIn("via=closed:edit ids=[1]", (self.home / "notify.log").read_text())
@@ -2577,7 +2620,7 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.assertIn("Told the phone", self.run_r("cancel", "AR1", "--note", "not needed").stdout)
         (args,) = self.wait_sent(3)[2:]
         self.assertEqual(args[0], "--html")
-        self.assertTrue(args[1].startswith("🗑 <b>AR1 (Re-check crashes)</b>"), args[1])
+        self.assertTrue(args[1].startswith("🗑 <b>AR1</b>\n• Re-check crashes\n"), args[1])
         log = (self.home / "notify.log").read_text()
         self.assertIn("via=closed:edit ids=[1] sessions=[] ok=False message to edit not found", log)
         self.assertIn("via=closed ids=[1] sessions=[] ok=True", log)

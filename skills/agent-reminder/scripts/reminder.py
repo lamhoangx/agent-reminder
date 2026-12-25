@@ -764,10 +764,10 @@ def tell_phone_closed(t, failed, msg=None):
     done = t["status"] == "done"
     since = L("after the run that failed at %s", "sau lượt hỏng lúc %s") % tg_when(failed["at"], now()) if failed else \
         L("while it waited for the usage limit", "trong lúc chờ hết hạn mức")
-    out = ["%s <b>%s</b>" % ("✅" if done else "🗑", tg_label(code(t["id"]), t["title"])),
-           "• <code>%s</code> · %s" % (tg((t.get("origin") or {}).get("repo") or os.path.basename(cwd or "") or "?"), (
-               L("done at the computer, %s", "đã xong trên máy tính, %s") if done else
-               L("dropped at the computer, %s", "đã bỏ trên máy tính, %s")) % since)]
+    out = task_head("✅" if done else "🗑", t) + [
+        "• <code>%s</code> · %s" % (tg((t.get("origin") or {}).get("repo") or os.path.basename(cwd or "") or "?"), (
+            L("done at the computer, %s", "đã xong trên máy tính, %s") if done else
+            L("dropped at the computer, %s", "đã bỏ trên máy tính, %s")) % since)]
     if done and t.get("result"):
         out += ["", md_html(t["result"][:PHONE_REPLY_MAX])]
     if msg:
@@ -1796,10 +1796,9 @@ def task_message(t, ref):
     run, chk = " ".join((t.get("run") or "").split()), t.get("last_check")
     # No line that explains the buttons: their labels do (Run = a new conversation does it, the result comes back
     # here), and Done replaces the /done_AR… link the user had to tap or type (27 of their 49 messages in 8 days).
-    out = ["⏰ <b>%s</b>" % tg_label(c, task_conv(t)),
-           "• %s" % tg(cut(t["title"], TITLE_MAX)),
-           L("• <code>%s</code> · due %s · %s", "• <code>%s</code> · hẹn %s · %s") % (
-               tg(o.get("repo") or os.path.basename(o.get("cwd") or "") or "?"), tg_when(t["due"], ref), late_words(t, ref).lower())]
+    out = task_head("⏰", t) + [
+        L("• <code>%s</code> · due %s · %s", "• <code>%s</code> · hẹn %s · %s") % (
+            tg(o.get("repo") or os.path.basename(o.get("cwd") or "") or "?"), tg_when(t["due"], ref), late_words(t, ref).lower())]
     if run:
         out.append("<blockquote expandable>%s</blockquote>" % tg(cut(run, QUOTE_MAX)))
     for x in not_passed(t, all_tasks()):
@@ -1845,6 +1844,13 @@ def tg_when(ts, ref):
 def tg_label(c, name):
     """"AR7 (conversation name)" for a Telegram message: the name cut to NAME_MAX; a bare code when there is none."""
     return "%s (%s)" % (c, tg(cut(name, NAME_MAX))) if name else c
+
+
+def task_head(icon, t):
+    """How a message about task t starts: the conversation that recorded it, then the title on a line of its own, whole up
+    to TITLE_MAX. With the title in the place of the name it was cut to NAME_MAX, as 97 of 114 titles are longer than that:
+    "AR300 (" and 47 characters of the title, ending in "…", did not say which task it was (user 25/12/2026)."""
+    return ["%s <b>%s</b>" % (icon, tg_label(code(t["id"]), task_conv(t))), "• %s" % tg(cut(t["title"], TITLE_MAX))]
 
 
 def tg_message(waits, tasks, ref):
@@ -2494,6 +2500,7 @@ def ask_remote(sid, entry):
         if not ok:
             sent = False
             break
+    began = time.monotonic()
     decision = sent and wait_answer(sid, n)
     answered = bool(decision)
     with wait_store(write=True) as w:
@@ -2504,7 +2511,11 @@ def ask_remote(sid, entry):
             else:
                 e.pop("remote", None)    # the terminal asks now: an ordinary wait from here on
         if PHONE_RUN and not decision and PHONE_RUN in (w.get("runs") or {}):
-            w["runs"][PHONE_RUN]["stopped"] = code(n) if n else "?"
+            # `ask`: what carry tells the user about it (unanswered); the code alone said nothing to them.
+            w["runs"][PHONE_RUN].update(stopped=code(n) if n else "?", ask={
+                "kind": entry.get("kind"), "text": entry.get("text"), "since": entry.get("since"),
+                "number": (entry.get("remote") or {}).get("number"),
+                "end": "unsent" if not sent else "late" if time.monotonic() - began >= AWAY_WAIT_MIN * 60 else "cleared"})
     allowed = decision and (decision["hookSpecificOutput"].get("decision") or {}).get("behavior") == "allow" if PHONE_RUN else None
     if PHONE_RUN and (not decision or allowed and not hold_folder()):
         decision = PHONE_STOP
@@ -3275,8 +3286,40 @@ def phone_reshapes(sid, d):
     return True
 
 
+def unanswered(run, n):
+    """What the user reads when a turn from the phone ended at a request nobody answered (ask_remote): what stopped it, what
+    was asked and when, and that it did not run. It was "Stopped at AR389: that request got no answer, so the turn ended
+    there": a code the user had seen only in parentheses on that request, and not a word of what it asked (user 25/12/2026,
+    on AR300: "I cannot tell what it is, what it is doing, what went wrong and what to do next")."""
+    a = run.get("ask") or {}
+    if not a:
+        return L("⏹ Stuck: request %s got no answer, so it stopped.", "⏹ Vướng: yêu cầu %s không có trả lời, nên đã dừng.") % run["stopped"]
+    step = a.get("kind") != "question"   # a permission for a step; else a question of the turn (away mode)
+    what = L("its request for permission", "yêu cầu xin quyền") if step else L("its question", "câu hỏi")
+    if a.get("end") == "unsent":
+        why = L("%s could not be sent to your phone", "không gửi được %s tới điện thoại") % what
+    elif a.get("end") == "late" and a.get("since"):
+        why = (L("it waited %s for you to allow a step and got no answer", "chờ bạn cho phép suốt %s mà không có trả lời") if step else
+               L("it waited %s for your answer and got none", "chờ bạn trả lời suốt %s mà không có")) % span_words(now() - parse_ts(a["since"]))
+    else:
+        why = L("%s was taken back before you answered", "%s bị gỡ khi bạn chưa trả lời") % what
+    out = [L("⏹ Stuck: %s, so it stopped.", "⏹ Vướng: %s, nên đã dừng.") % why]
+    if a.get("since") and a.get("end") != "unsent":   # as that message is headed (remote_messages)
+        label = "%s · %s #%d" % (code(run.get("task") or run.get("code") or n), L("Permission", "Xin quyền"), a["number"]) \
+            if a.get("number") else run["stopped"]
+        out.append(L("- Asked at %s in the message \"%s\"; its buttons no longer work",
+                     "- Hỏi lúc %s ở tin \"%s\"; nút ở tin đó đã hết hiệu lực") % (tg_when(a["since"], now()), label))
+    if a.get("text"):
+        out.append((L("- The step it asked for: %s", "- Bước nó xin làm: %s") if step else L("- The question: %s", "- Câu hỏi: %s"))
+                   % cut(a["text"], QUOTE_MAX))
+    if step:
+        out.append(L("- That step did not run", "- Bước đó chưa chạy"))
+    return "\n".join(out)
+
+
 def task_note(t, ok):
-    """Where a task the user approved on the phone stands after its run: one line for the result message."""
+    """Where a task the user approved on the phone stands after its run: one line for the result message. A 👉 line says
+    what to do next and is the only one of the message (phone_message)."""
     c, st = code(t["id"]), t["status"]
     if st == "done":
         return L("✅ The task is done.", "✅ Việc đã xong.")
@@ -3284,22 +3327,25 @@ def task_note(t, ok):
         return L("The task was dropped.", "Việc đã bỏ.")
     if st == "pending":
         return L("⏰ The task is waiting again, due %s.", "⏰ Việc hẹn lại lúc %s.") % tg_when(t["due"], now()) if ok else \
-            L("⏸ The task is still open: reply \"run\" to try again, or tap /done_%s.",
-              "⏸ Việc vẫn mở: reply \"chạy\" để thử lại, hoặc bấm /done_%s.") % c
-    return L("⏸ The task is not closed yet: reply to this message to go on, or tap /done_%s.",
-             "⏸ Việc chưa đóng: reply tin này để làm tiếp, hoặc bấm /done_%s.") % c
+            L("👉 Still open: reply \"run\" to try again, or tap /done_%s if it is done.",
+              "👉 Việc vẫn mở: reply \"chạy\" để chạy lại, hoặc bấm /done_%s nếu đã xong.") % c
+    return L("👉 Not closed yet: reply to this message to go on, or tap /done_%s if it is done.",
+             "👉 Việc chưa đóng: reply tin này để làm tiếp, hoặc bấm /done_%s nếu đã xong.") % c
 
 
 def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=(), task=None, read_only=False, retry=False, chosen=(), whole=(), switched=None):
     """The turn's result on Telegram. It starts with the code, so a reply to it goes on (HEAD_CODE). `tab`: the
     live_process that has the conversation open. It shows what it has in memory: Claude Desktop reads the transcript
-    again on ⌘R, not when switching back to the conversation (seen 17/12/2026)."""
+    again on ⌘R, not when switching back to the conversation (seen 17/12/2026). A task's run is headed as its due message
+    is (task_head), not by its own conversation, which is named after the title."""
     did = (L("ran the follow-up task", "đã chạy việc hẹn"), L("could not run the task", "không chạy được việc hẹn")) if task else \
         (L("went on with your message", "đã làm tiếp theo lời bạn"), L("could not go on", "không làm tiếp được"))
-    out = ["%s <b>%s</b>" % ("▶️" if task and ok else "💬" if ok else "⚠️", tg_label(code(n), conv_name(e))),
-           "• <code>%s</code> · %s" % (tg(e.get("repo") or "?"), did[not ok]), "",
-           md_html(body[:PHONE_REPLY_MAX]) + (L("\n… <i>(the rest is in the conversation)</i>", "\n… <i>(phần còn lại nằm trong conversation)</i>")
-                                              if len(body) > PHONE_REPLY_MAX else "")]
+    icon = "▶️" if task and ok else "💬" if ok else "⚠️"
+    note = task_note(task, ok) if task and not retry else None
+    out = task_head(icon, task) if task else ["%s <b>%s</b>" % (icon, tg_label(code(n), conv_name(e)))]
+    out += ["• <code>%s</code> · %s" % (tg(e.get("repo") or "?"), did[not ok]), "",
+            md_html(body[:PHONE_REPLY_MAX]) + (L("\n… <i>(the rest is in the conversation)</i>", "\n… <i>(phần còn lại nằm trong conversation)</i>")
+                                               if len(body) > PHONE_REPLY_MAX else "")]
     if switched:
         out += ["", tg(switched)]
     if unasked:
@@ -3314,9 +3360,9 @@ def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=(), task=Non
             ["• %s %s: %s" % (code(x["id"]), tg(cut(x["title"], TITLE_MAX)), tg(in_line(x.get("result") or x["status"], 160))) for x in whole[-LINKED_MAX:]]
     if retry:
         out += ["", L("⏸ Retry the read checks below.", "⏸ Có thể kiểm tra lại bằng nút chỉ đọc bên dưới.")]
-    elif task:
-        out += ["", task_note(task, ok)]
-    if not read_only:
+    elif note:
+        out += ["", note]
+    if not read_only and not (note or "").startswith("👉"):   # one next step: "reply run to try again" and "reply to go on" read as two
         out += ["", L("👉 Reply to this message to go on.", "👉 Reply tin này để làm tiếp.")]
     if ok and tab:
         out.append(L("🖥 To see this turn on the computer: %s.", "🖥 Xem lượt này trên máy: %s.") % (
@@ -3325,14 +3371,14 @@ def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=(), task=Non
     return "\n".join(out)
 
 
-def held_message(n, e, text, until):
-    """A turn stopped by the account's usage limit: nothing for the user to do."""
+def held_message(n, e, text, until, task=None):
+    """A turn stopped by the account's usage limit: nothing for the user to do. `task`: the task this turn ran."""
     kind = L("5-hour limit", "hạn mức 5 giờ") if re.search(r"5-hour|session", text, re.I) else \
         L("weekly limit", "hạn mức tuần") if "weekly" in text.lower() else L("usage limit", "hạn mức sử dụng")
-    out = ["💤 <b>%s</b>" % tg_label(code(n), conv_name(e)),
-           "• <code>%s</code> · %s" % (tg(e.get("repo") or "?"), L("the Claude account is at its %s", "tài khoản Claude đã hết %s") % kind), "",
-           L("It goes on by itself after %s, in the same conversation. Nothing to do.",
-             "Sẽ tự làm tiếp sau %s, ngay trong conversation đó. Bạn không cần làm gì.") % tg_when(until.isoformat(), now())]
+    out = task_head("💤", task) if task else ["💤 <b>%s</b>" % tg_label(code(n), conv_name(e))]
+    out += ["• <code>%s</code> · %s" % (tg(e.get("repo") or "?"), L("the Claude account is at its %s", "tài khoản Claude đã hết %s") % kind), "",
+            L("It goes on by itself after %s, in the same conversation. Nothing to do.",
+              "Sẽ tự làm tiếp sau %s, ngay trong conversation đó. Bạn không cần làm gì.") % tg_when(until.isoformat(), now())]
     if task_auto():
         out.append(L("Other due tasks of this account wait until then too.", "Việc tới hạn khác của tài khoản này cũng chờ tới lúc đó."))
     return "\n".join(out)
@@ -3554,8 +3600,13 @@ def cmd_carry(a):
     with wait_store() as w:
         run = w.get("runs", {}).get(key, {})
         paused, approved = run.get("pause"), not run.get("unapproved")
+    # Ended by ask_remote: say why, not claude's "error_during_execution". Before the task is read again below: what is
+    # written there as the reason of its pause is what `show` prints and what its next run is told.
+    stuck = unanswered(run, n) if run.get("stopped") and not paused else None
     if paused:
         ok, body, limit = False, paused, None
+    elif stuck and not ok:
+        body = stuck
     stops = (held or {}).get("stops", 0) + 1 if again else 1
     if stops > HELD_MAX:
         limit = None
@@ -3596,9 +3647,8 @@ def cmd_carry(a):
         run = (w["runs"].pop(key, None) or {}) if key else {}
         unasked, chosen = run.get("allowed"), run.get("chosen")
         denied = [x for x in denied if operation(x.get("tool_name"), x.get("tool_input") or {}) not in run.get("sent_back", [])]
-        if run.get("stopped") and not ok and not paused:   # ended by ask_remote: say why, not claude's "error_during_execution"
-            body = L("⏹ Stopped at %s: that request got no answer, so the turn ended there.",
-                     "⏹ Dừng ở %s: yêu cầu đó không được trả lời nên lượt này kết thúc.") % run["stopped"]
+        if stuck and not ok:   # also a turn that ended without an error and left its task running
+            body = stuck
         wait = wait or (held or {}).get("wait")
         if a.held and not key:
             w.get("held", {}).pop(sid, None)
@@ -3625,7 +3675,7 @@ def cmd_carry(a):
         buttons = task_message(t, now())[1]
         if buttons[0][0]["callback_data"].startswith("ar:%s:read" % code(n)):
             extra = ["--buttons", json.dumps([buttons[0]], ensure_ascii=False)]
-    message = held_message(n, e, body, max(limit.until, parse_ts(t["due"])) if new else limit.until) if limit else \
+    message = held_message(n, e, body, max(limit.until, parse_ts(t["due"])) if new else limit.until, t if new else None) if limit else \
         phone_message(n, e, body, denied, ok, tab, unasked or (), t if new else None,
                       read_only=bool(a.check_token), retry=bool(extra), chosen=chosen or (), whole=whole, switched=run.get("switched"))
     sent, out = send(argv + ["--html", message] + extra) if argv else (False, "no notify command")

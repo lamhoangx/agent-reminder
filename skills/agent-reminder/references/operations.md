@@ -239,7 +239,8 @@ opens, before its prompt: seen 15/12 in VS Code) and then opens a tab whose firs
      --name <title>` in the task's folder and Claude Code config dir (`run_conversation()`), permission mode `default`,
      `AGENT_REMINDER_PHONE=AR7` so every Allow / Deny goes to Telegram, `claim` and `done` of that code allowed without a tap, the
      prompt `RUN_SAID` + the task's details. Approving the task does not approve pushes, rollouts or messages inside it: they
-     still ask on Telegram. The result message (`phone_message(..., task=t)`, starts `▶️ AR7 (title)`) says whether the task is
+     still ask on Telegram. The result message (`phone_message(..., task=t)`, headed as the due message is by `task_head()`:
+     `▶️ AR7 (conversation that recorded it)`, then the title on its own line, whole up to `TITLE_MAX`) says whether the task is
      done, snoozed or still open; a reply to it goes on in that conversation (`waiting.json` `codes` now maps AR7 to it).
      A run that fails goes back to `pending` (keeps `phone_asked_at`): reply `run` to try again.
   A reply that is only `run` / `chạy`, `drop` / `bỏ`, or `snooze <time>` / `hoãn <time>` to a task asked this way does the same
