@@ -946,14 +946,32 @@ class HookCase(unittest.TestCase):
             p.wait()
             p.stdout.close()
             p.stderr.close()
-        end = time.monotonic() + 10   # a carry writes its log lines after its last message: let it finish before the folder goes
+        self.carries_end()
+        self.tmp.cleanup()
+
+    def carries_end(self):
+        """A carry writes its log lines after its last message: let it finish before its folder goes, or its store is changed."""
+        end = time.monotonic() + 10
         log = self.home / "hook.log"
         while time.monotonic() < end and log.exists():
             text = log.read_text()
-            if len(re.findall(r"phone AR\d+ session=\S+ (?:done|failed)", text)) >= len(re.findall(r"phone AR\d+ session=\S+ (?:new|resume):", text)):
+            if len(re.findall(r"phone AR\d+ session=\S+ (?:done|failed|held)", text)) >= len(re.findall(r"phone AR\d+ session=\S+ (?:new|resume):", text)):
                 break
             time.sleep(0.1)
-        self.tmp.cleanup()
+
+    def limit_passes(self, still=False):
+        """The reset time of every turn put aside is behind us; `still`: the account is refused again all the same."""
+        self.carries_end()
+        past = (datetime.now().astimezone() - timedelta(minutes=2)).isoformat()
+        for name in ("tasks.json", "waiting.json"):
+            f = self.home / name
+            data = json.loads(f.read_text()) if f.exists() else {}
+            for h in list(data.get("held", {}).values()) + [t["held"] for t in data.get("tasks", []) if t.get("held")]:
+                h["until"] = past
+            if data:
+                f.write_text(json.dumps(data))
+        if not still:
+            self.env.pop("FAKE_LIMIT", None)
 
     def run_r(self, *args, stdin=None, status=0):
         r = subprocess.run([sys.executable, str(SCRIPTS / "reminder.py"), *args], input=stdin,
@@ -1129,7 +1147,7 @@ class Away(HookCase):
 
 FAKE_CLAUDE = '''#!/usr/bin/python3
 """claude -p as `carry` runs it: records the call, adds the turn to the transcript, answers with $FAKE_REPLY."""
-import json, os, sys, time
+import glob, json, os, sys, time
 home, argv, prompt = os.environ["AGENT_REMINDER_HOME"], sys.argv[1:], sys.stdin.read()
 with open(home + "/claude.jsonl", "a") as f:
     f.write(json.dumps({"argv": argv, "prompt": prompt, "cwd": os.getcwd(), "phone": os.environ.get("AGENT_REMINDER_PHONE"),
@@ -1145,6 +1163,16 @@ if refused == "all" or refused and "--model" not in argv:
 time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
 if os.environ.get("FAKE_RUN"):   # what the agent does for the task: claim / done
     os.system(os.environ["FAKE_RUN"])
+if os.environ.get("FAKE_LIMIT"):   # "5-hour": refused for the next hour, written down as the real one does (24/12/2026)
+    sid = argv[argv.index("--session-id" if "--session-id" in argv else "--resume") + 1]
+    path = (glob.glob(home + "/projects/*/%s.jsonl" % sid) or [home + "/projects/p/%s.jsonl" % sid])[0]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a") as f:
+        f.write(json.dumps({"type": "user", "cwd": os.getcwd()}) + "\\n" + json.dumps({"type": "assistant", "isApiErrorMessage": True,
+                "quotaLimits": {"status": "rejected", "resetsAt": int(time.time()) + 3600}}) + "\\n")
+    print(json.dumps({"type": "result", "is_error": True, "permission_denials": [],
+                      "result": "You've hit your %s limit · resets 4pm (Asia/Saigon)" % os.environ["FAKE_LIMIT"]}))
+    sys.exit(1)
 reply = os.environ.get("FAKE_REPLY", "Sent.")
 if reply == "crash":
     sys.exit("boom")
@@ -1404,6 +1432,92 @@ class Phone(HookCase):
         self.say("AR1 go")
         self.wait_sent(2)
         self.assertEqual(len(self.calls()), 5)
+
+    def test_a_message_stopped_by_a_usage_limit_goes_on_after_the_reset(self):
+        self.conversation()
+        self.env["FAKE_LIMIT"] = "5-hour"
+        self.say("AR1 go")
+        (msg,) = self.wait_sent(1)
+        self.assertIn("💤 <b>AR1", msg[1])
+        self.assertIn("at its 5-hour limit", msg[1])
+        self.assertIn("goes on by itself after", msg[1])
+        self.assertNotIn("could not go on", msg[1])
+        self.assertEqual(len(self.calls()), 1)                               # no other model: it would be refused as well
+        self.carries_end()
+        self.assertNotIn("cccc3333", self.waiting()["sessions"])             # the user answered: no reminder of the question
+        self.assertNotIn("Went on", self.run_r("notify").stdout)             # not before the reset
+        self.limit_passes()
+        self.assertIn("Went on after the usage limit: AR1", self.run_r("notify").stdout)
+        self.assertNotIn("Went on", self.run_r("notify").stdout)             # once
+        self.assertIn("Sent.", self.wait_sent(2)[1][1])
+        argv, prompt = self.calls()[1]["argv"], self.calls()[1]["prompt"]
+        self.assertEqual(argv[argv.index("--resume") + 1], "cccc3333")
+        self.assertTrue(prompt.startswith("[agent-reminder] The turn above was cut off by the account's usage limit"))
+        self.assertNotIn("AR1 go", prompt)                                   # the conversation holds it already
+        self.assertEqual(self.waiting()["held"], {})
+
+    def test_a_usage_limit_that_does_not_end_is_reported_after_three_tries(self):
+        self.conversation()
+        self.env["FAKE_LIMIT"] = "weekly"
+        self.say("AR1 go")
+        for n in (1, 2, 3):
+            self.assertIn("at its weekly limit", self.wait_sent(n)[-1][1])
+            self.limit_passes(still=True)
+            self.assertIn("Went on", self.run_r("notify").stdout)
+        last = self.wait_sent(4)[-1][1]
+        self.assertIn("could not go on", last)
+        self.assertIn("hit your weekly limit", last)
+        self.carries_end()
+        self.assertEqual(self.waiting()["held"], {})
+        self.assertEqual(self.waiting()["sessions"]["cccc3333"]["text"], "Send the report?")   # its question waits again
+
+    def test_the_user_at_the_computer_takes_over_what_a_usage_limit_stopped(self):
+        self.conversation()
+        self.env["FAKE_LIMIT"] = "5-hour"
+        self.say("AR1 send it to Mai")
+        self.wait_sent(1)
+        self.carries_end()
+        out = self.run_r("track", stdin=json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "cccc3333", "prompt": "hi"})).stdout
+        self.assertIn("send it to Mai", out)
+        self.assertIn("will not start again by itself", out)
+        self.limit_passes()
+        self.assertNotIn("Went on", self.run_r("notify").stdout)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_the_users_next_message_before_the_reset_is_tried_and_waits_as_one(self):
+        self.conversation()
+        self.env["FAKE_LIMIT"] = "5-hour"
+        self.say("AR1 one")
+        self.wait_sent(1)
+        self.carries_end()
+        self.say("AR1 two")
+        self.wait_sent(2)
+        self.carries_end()
+        (held,) = self.waiting()["held"].values()
+        self.assertEqual((held["said"], held["stops"]), ("AR1 one\nAR1 two", 1))
+        self.limit_passes()
+        self.run_r("notify")
+        self.wait_sent(3)
+        self.assertEqual(len(self.calls()), 3)                               # one turn for both
+
+    def test_what_counts_as_a_usage_limit_and_when_it_ends(self):
+        rem = load("reminder")
+        for text in ("You've hit your 5-hour limit · resets 4pm (Asia/Saigon)", "You've hit your session limit · resets 3:45pm",
+                     "You've hit your weekly limit · resets Mon 12:00am · /usage-credits", "You've hit your limit · resets 3pm"):
+            self.assertTrue(rem.LIMIT.search(text), text)
+        for text in ("You've hit your Opus limit · resets 3:45pm", "You've hit your org's monthly spend limit", "Not logged in · Please run /login",
+                     "API Error: Server is temporarily limiting requests (not your usage limit)"):
+            self.assertFalse(rem.LIMIT.search(text), text)
+        f = self.home / "t.jsonl"
+        line = lambda at: json.dumps({"isApiErrorMessage": True, "quotaLimits": {"resetsAt": at}}) + "\n"
+        soon = int(time.time()) + 7200
+        in_an_hour = lambda t: abs(t.timestamp() - time.time() - 3600) < 5
+        f.write_text(line(soon - 90000) + line(soon) + json.dumps({"message": {"content": 'x "resetsAt" y'}}) + "\n")
+        self.assertEqual(rem.limit_end(str(f)).timestamp(), soon)
+        f.write_text(line(soon) + line(soon - 90000))                        # the newest is what counts: over already, so no time known
+        self.assertTrue(in_an_hour(rem.limit_end(str(f))))
+        for missing in (None, str(self.home / "none.jsonl")):
+            self.assertTrue(in_an_hour(rem.limit_end(missing)))
 
     def test_a_conversation_that_cannot_be_opened_says_why(self):
         self.conversation()
@@ -1891,6 +2005,88 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.assertNotIn("--session-id", second)
         self.assertEqual([(t["status"], "paused" in t) for t in self.tasks()], [("done", False)])
 
+    def test_a_due_task_stopped_by_a_usage_limit_goes_on_after_the_reset(self):
+        self.env.update(AGENT_REMINDER_TASK_APPROVAL="auto", FAKE_LIMIT="5-hour")
+        self.agent_does("claim AR1")
+        self.task()
+        self.task("Second")
+        self.assertIn("Started: AR1", self.run_r("notify").stdout)
+        (msg,) = self.wait_sent(1)
+        self.assertIn("at its 5-hour limit", msg[1])
+        self.assertIn("Other due tasks of this account wait until then too", msg[1])
+        self.carries_end()
+        t = self.tasks()[0]
+        self.assertEqual((t["status"], "paused" in t, "claimed" in t, t["held"]["approved"]), ("pending", False, False, False))
+        self.assertIn("stopped by a usage limit, goes on by itself after", self.run_r("list").stdout)
+        self.assertNotIn("Started", self.run_r("notify").stdout)             # AR2 would be refused as well: it waits, unasked
+        self.edit(1, due=(datetime.now().astimezone() - timedelta(hours=6)).isoformat())
+        self.assertNotIn("AR2", self.session_start())                        # no conversation takes it over meanwhile
+        self.assertEqual(len(self.calls()), 1)
+        self.limit_passes()
+        self.agent_closes_its_own("OK: 0 crashes")
+        self.assertIn("Went on after the usage limit: AR1", self.run_r("notify").stdout)
+        self.assertIn("OK: 0 crashes", self.wait_sent(2)[1][1])
+        self.carries_end()
+        self.assertIn("Started: AR2", self.run_r("notify").stdout)
+        self.wait_sent(3)
+        first, second, third = self.calls()
+        self.assertEqual(first["argv"][first["argv"].index("--session-id") + 1], second["argv"][second["argv"].index("--resume") + 1])
+        self.assertTrue(second["prompt"].startswith("[agent-reminder] The turn above was cut off"))
+        self.assertIn("Count the crashes", second["prompt"])                 # the task as it is now: it may have been edited
+        self.assertIn("--session-id", third["argv"])                         # AR2 follows in a conversation of its own
+        self.assertEqual([(t["status"], "held" in t) for t in self.tasks()], [("done", False)] * 2)
+
+    def test_a_usage_limit_stops_only_its_own_account(self):
+        self.env.update(AGENT_REMINDER_TASK_APPROVAL="auto", FAKE_LIMIT="5-hour")
+        self.task()
+        self.task("Second")
+        other = self.home / "other" / "projects" / "p" / "s.jsonl"
+        other.parent.mkdir(parents=True)
+        other.write_text("{}\n")
+        self.edit(1, origin=dict(self.tasks()[1]["origin"], transcript=str(other)))
+        self.run_r("notify")
+        self.wait_sent(2)                                                    # AR2 was tried right after AR1
+        self.carries_end()
+        self.assertEqual([os.path.basename(t["held"]["config"] or "") for t in self.tasks()], ["", "other"])
+
+    def test_a_task_the_user_ran_needs_no_second_yes_after_the_reset(self):
+        self.task()
+        self.run_r("notify")
+        self.env["FAKE_LIMIT"] = "5-hour"
+        self.run_r("answer", "AR1", "--pick", "run")
+        self.assertNotIn("Other due tasks", self.wait_sent(2)[1][1])         # they are asked with buttons
+        self.carries_end()
+        self.assertTrue(self.tasks()[0]["held"]["approved"])
+        self.limit_passes()
+        self.env["FAKE_SLEEP"] = "1"
+        self.agent_closes_its_own()
+        self.assertIn("Went on", self.run_r("notify").stdout)
+        end = time.time() + 5
+        while len(self.calls()) < 2 and time.time() < end:
+            time.sleep(0.05)
+        self.assertNotIn("unapproved", self.waiting()["runs"]["AR1"])
+        self.assertIn("The task is done", self.wait_sent(3)[2][1])
+
+    def test_run_drop_and_snooze_of_a_task_a_usage_limit_stopped(self):
+        self.env.update(AGENT_REMINDER_TASK_APPROVAL="auto", FAKE_LIMIT="5-hour")
+        for n in range(3):
+            self.task("Task %d" % n)
+            self.edit(n, held={"until": (datetime.now().astimezone() + timedelta(hours=1)).isoformat(), "session": "s%d" % n, "stops": 1},
+                      notified_at=datetime.now().astimezone().isoformat(), phone_asked_at=datetime.now().astimezone().isoformat())
+        (self.home / "projects" / "p").mkdir(parents=True)
+        (self.home / "projects" / "p" / "s0.jsonl").write_text("{}\n")
+        self.run_r("cancel", "AR2")
+        self.assertNotIn("held", self.tasks()[1])
+        self.run_r("snooze", "AR3", "--due", "+3h")
+        del self.env["FAKE_LIMIT"]                                           # usage is there again before the reset: the user says run
+        self.agent_closes_its_own()
+        self.run_r("say", "--text=chạy", "--replied=💤 AR1 (Task 0)")
+        self.assertIn("The task is done", self.wait_sent(1)[0][1])
+        self.assertIn("s0", self.calls()[0]["argv"])                         # in the conversation that was stopped
+        self.limit_passes()
+        self.assertNotIn("Went on", self.run_r("notify").stdout)             # AR3 comes back at its new time
+        self.assertEqual(self.tasks()[2]["held"]["session"], "s2")
+
     def test_a_chain_runs_in_order_and_ends_with_one_result(self):
         self.env["AGENT_REMINDER_TASK_APPROVAL"] = "auto"
         self.task("First")
@@ -2241,6 +2437,25 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         msg = self.wait_sent(3)[2][1]
         self.assertTrue(msg.startswith("✅ <b>AR1 (Re-check crashes)</b>\n• <code>repo</code> · done at the computer, after the run that failed at "), msg)
         self.assertTrue(msg.endswith("\n\nOK: 0 crashes"), msg)
+
+    def test_a_task_a_usage_limit_stopped_is_taken_over_at_the_computer(self):
+        self.env.update(AGENT_REMINDER_TASK_APPROVAL="auto", FAKE_LIMIT="5-hour")
+        self.task()
+        self.task("Second")
+        self.run_r("notify")
+        self.wait_sent(1)
+        self.carries_end()
+        self.env["CLAUDE_CODE_SESSION_ID"] = "ffff6666"
+        self.run_r("claim", "AR1")
+        self.limit_passes(still=True)
+        self.assertNotIn("Went on", self.run_r("notify").stdout)             # the conversation at the computer has it
+        self.wait_sent(2)                                                    # AR2, tried now
+        self.carries_end()
+        self.assertIn("would go on by itself", self.run_r("done", "AR1", "--result", "OK: 0 crashes").stdout)
+        self.assertIn("done at the computer, while it waited for the usage limit", self.wait_sent(3)[2][1])
+        self.run_r("claim", "AR2")
+        self.run_r("release", "AR2")
+        self.assertNotIn("held", self.tasks()[1])
 
     def test_a_failed_run_dropped_at_the_computer_or_closed_by_the_bot(self):
         self.failed_run()

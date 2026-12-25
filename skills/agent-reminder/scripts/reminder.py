@@ -416,6 +416,8 @@ def line(t, ref=None):
     if t.get("after") and t["status"] == "pending":
         before = waits_for(t, load_json(STORE, {"tasks": []})["tasks"])
         tag = " [after %s]" % ", ".join(code(x["id"]) for x in before) if before else tag
+    if t.get("held") and t["status"] == "pending":
+        tag = " [stopped by a usage limit, goes on by itself after %s]" % when(t["held"]["until"], ref)
     where = (t.get("origin") or {}).get("repo") or os.path.basename((t.get("origin") or {}).get("cwd") or "") or "?"
     timing = "due %s, %s" % (when(t["due"], ref), lateness(t, ref)) if t["status"] in OPEN \
         else "closed %s" % when(t.get("closed_at") or t["due"], ref)
@@ -718,15 +720,17 @@ def close(a, status, ev, revision=None):
                 return
             die("%s is already %s" % (task_label(t), t["status"]))
         t["status"] = status
-        failed = t.pop("paused", None)
+        failed, held = t.pop("paused", None), t.pop("held", None)
         t["closed_at"] = now().isoformat()
         if status == "done":
             t["result"] = text
         log_event(t, ev, text)
         freed, whole = free_next(data, tid), chain_end(t, all_tasks(data))
     print("%s → %s: %s" % (task_label(t, titled=True), L(status, {"done": "xong", "cancelled": "bỏ"}[status]), t["title"]))
-    if failed and tell_phone_closed(t, failed):
-        print(L("Told the phone: its last message said this task could not run and was still open.",
+    if (held or failed) and tell_phone_closed(t, None if held else failed):
+        print(L("Told the phone: its last message said this task would go on by itself.",
+                "Đã báo về điện thoại: tin trước đó ở đó nói việc này sẽ tự làm tiếp.") if held else
+              L("Told the phone: its last message said this task could not run and was still open.",
                 "Đã báo về điện thoại: tin trước đó ở đó nói việc này không chạy được và vẫn mở."))
     if freed:
         print(L("Next: %s.", "Việc kế tiếp: %s.") % ", ".join(task_label(x) for x in freed))
@@ -739,18 +743,21 @@ def close(a, status, ev, revision=None):
 def tell_phone_closed(t, failed):
     """A run from the phone failed, so the last message there says "could not run the task … still open: reply run to try
     again", and now a conversation at the computer closed the task: one message says so, or the failure stays the phone's
-    last word about a task that passed (user 25/12/2026, AR338). `failed`: the task's `paused` record. Nothing is sent
+    last word about a task that passed (user 25/12/2026, AR338). `failed`: the task's `paused` record; None: a usage limit
+    stopped the run and the last message says it goes on by itself (`held`). Nothing is sent
     when the phone already hears of it: the run's own `done` (carry sends its result) or the bot's (it shows this
     command's output). Returns True when the message went out."""
     cwd = (t.get("origin") or {}).get("cwd")
     argv = channel(cwd)
     if PHONE_RUN or not session_id() or not argv:
         return False
-    done, at = t["status"] == "done", tg_when(failed["at"], now())
+    done = t["status"] == "done"
+    since = L("after the run that failed at %s", "sau lượt hỏng lúc %s") % tg_when(failed["at"], now()) if failed else \
+        L("while it waited for the usage limit", "trong lúc chờ hết hạn mức")
     out = ["%s <b>%s</b>" % ("✅" if done else "🗑", tg_label(code(t["id"]), t["title"])),
            "• <code>%s</code> · %s" % (tg((t.get("origin") or {}).get("repo") or os.path.basename(cwd or "") or "?"), (
-               L("done at the computer, after the run that failed at %s", "đã xong trên máy tính, sau lượt hỏng lúc %s") if done else
-               L("dropped at the computer, after the run that failed at %s", "đã bỏ trên máy tính, sau lượt hỏng lúc %s")) % at)]
+               L("done at the computer, %s", "đã xong trên máy tính, %s") if done else
+               L("dropped at the computer, %s", "đã bỏ trên máy tính, %s")) % since)]
     if done and t.get("result"):
         out += ["", md_html(t["result"][:PHONE_REPLY_MAX])]
     ok, said = send(argv + ["--html", "\n".join(out)])
@@ -797,6 +804,7 @@ def cmd_release(a):
             die("%s is not running" % task_label(t))
         t["status"] = "pending"
         t.pop("claimed", None)
+        t.pop("held", None)   # someone took it over from the run a usage limit stopped: that run does not go on by itself
         log_event(t, "released", a.note)
     print("%s released back to pending (due %s)." % (task_label(t), when(t["due"])))
 
@@ -900,6 +908,8 @@ def drop_old_waiting(w):
     cutoff = now() - dt.timedelta(days=CODES_KEEP_D)
     if "codes" in w:
         w["codes"] = {n: e for n, e in w["codes"].items() if parse_ts(e["since"]) >= cutoff}
+    if "held" in w:   # what could not be started again for this long
+        w["held"] = {s: h for s, h in w["held"].items() if now() - parse_ts(h["until"]) < dt.timedelta(hours=WAITING_DROP_H)}
     if "phone" in w:
         w["phone"] = {s: ts for s, ts in w["phone"].items() if ts and parse_ts(ts[-1]["at"]) >= cutoff}
 
@@ -1565,10 +1575,12 @@ def run_due(tasks, ref):
     with store() as data:
         doubt = {t["id"] for t in tasks if not_passed(t, all_tasks(data))}   # what it builds on failed: ask with buttons
     tasks = [t for t in tasks if t["id"] not in doubt]
-    ids = [t["id"] for t in tasks]
+    ids, full = [t["id"] for t in tasks], limited_accounts(ref)
     for t in tasks:
         if at_work():   # again for each: `notify` and a run that just ended can be here at the same time
             break
+        if full and account(run_conversation(t)["config"]) in full:   # it would be refused at once: after the reset
+            continue
         try:
             approve_task(t["id"], auto=True)
             return ids, [t["id"]]
@@ -1583,12 +1595,95 @@ def run_due(tasks, ref):
 def start_next():
     """A run just ended: start the next due task now, not at the next `notify`. Sends nothing: that stays with `notify`."""
     ref = now()
+    resume_held(ref)
     if task_auto():
         asked = {e.get("about_task") for e in waiting_list(ref)}
         with store() as data:
             tasks = [t for t in due_list(data, ref) if needs_notify(t, ref) and phone_owned(t, ref) and t["id"] not in asked]
         for n in run_due(tasks, ref)[1]:
             hook_log("started %s right after the run before it" % code(n))
+
+
+# A usage limit of the account (5-hour, weekly) stops every model, so changing the model does not help. Claude Code waits for
+# the reset by itself only in an open window, not in `claude -p` (docs: interactive-mode, "Wait for a usage limit to reset"):
+# on 24/12/2026 AR350 and a message from the phone both ended on "You've hit your 5-hour limit · resets 4pm". So `carry` puts
+# such a turn aside with the time of the reset (a task: its "held"; a message of the user: waiting.json "held"), `notify`
+# starts it again in the same conversation, and until then no other due task starts on that account.
+
+LIMIT = re.compile(r"\bhit your (?:(?!opus |sonnet |haiku |fable )[\w-]+ )?limit\b|out of extra usage", re.I)
+HELD_MAX = 3           # as Claude Code's own wait: stopped again after this many times, the turn is reported as failed
+LIMIT_RETRY_MIN = 60   # no time of the reset known
+LIMIT_OVER = (
+    "[agent-reminder] The turn above was cut off by the account's usage limit, which is over now. Go on with what the user's "
+    "messages above ask and is not finished. Check what was done before the stop and do not repeat it; read again any number or "
+    "state you rely on, hours may have passed.")
+
+
+class UsageLimit(RuntimeError):
+    def __init__(self, text, until, config):
+        super().__init__(text)
+        self.until, self.config = until, config
+
+
+def limit_end(transcript):
+    """When the limit that just stopped this conversation is over: Claude Code writes it into the transcript with the error."""
+    with contextlib.suppress(OSError, TypeError):
+        with open(transcript, "rb") as f:
+            f.seek(max(0, os.path.getsize(transcript) - 200_000))
+            tail = f.read().decode("utf-8", "ignore").splitlines()
+        for ln in reversed(tail):
+            if '"resetsAt"' in ln:
+                with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError, OverflowError):
+                    end = dt.datetime.fromtimestamp(json.loads(ln)["quotaLimits"]["resetsAt"]).astimezone()
+                    if end > now():
+                        return end
+                    break
+    return now() + dt.timedelta(minutes=LIMIT_RETRY_MIN)
+
+
+def limit_over(h, ref):
+    return parse_ts(h["until"]) + dt.timedelta(minutes=1) <= ref
+
+
+def account(config):
+    return os.path.realpath(config or os.path.expanduser("~/.claude"))
+
+
+def limited_accounts(ref):
+    """The Claude Code config dirs whose account is at its usage limit now, as far as a turn put aside shows it."""
+    held = list((load_json(WAITING, {}).get("held") or {}).values()) + \
+        [t["held"] for t in load_json(STORE, {"tasks": []})["tasks"] if t.get("held") and t["status"] in OPEN]
+    return {account(h.get("config")) for h in held if not limit_over(h, ref)}
+
+
+def resume_held(ref):
+    """Goes on with what a usage limit stopped, once it is over: every message of the user, and one task, as run_due does.
+    Returns the codes. A task the user snoozed meanwhile comes back at its new time (run_due, or the Run button)."""
+    out, waits = [], lambda w: [h for h in (w.get("held") or {}).values() if limit_over(h, ref)]
+    with wait_store() as w:
+        any_wait = waits(w)
+    if any_wait:
+        with wait_store(write=True) as w:
+            for h in waits(w):
+                started = h.get("started")   # `carry` takes it out of here once the conversation is free
+                if started and ref - parse_ts(started) < dt.timedelta(minutes=PHONE_BUSY_MIN + 5):
+                    continue
+                subprocess.Popen([sys.executable, SCRIPT, "carry", code(h["code"]), "--held"], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                h["started"] = ref.isoformat()
+                out.append(h["code"])
+    with store() as data:
+        tasks = [t["id"] for t in data["tasks"] if t["status"] == "pending" and t.get("held") and limit_over(t["held"], ref)
+                 and parse_ts(t["due"]) <= ref and not needs_notify(t, ref)]
+    for n in tasks:
+        if at_work():
+            break
+        with contextlib.suppress(SystemExit):   # closed or claimed meanwhile
+            approve_task(n, auto=True)
+            out.append(n)
+    if out:
+        hook_log("usage limit over, going on with %s" % " ".join(map(code, out)))
+    return out
 
 
 def phone_owned(t, ref):
@@ -1603,7 +1698,8 @@ def phone_owned(t, ref):
     if asked:
         return ref - parse_ts(asked) < dt.timedelta(minutes=PHONE_WAIT_MIN)
     grace = PHONE_WAIT_MIN if task_auto() else PHONE_GRACE_MIN   # by themselves: one at a time, so some wait their turn
-    return not t.get("notified_at") and ref - parse_ts(t["due"]) < dt.timedelta(minutes=grace)
+    return not t.get("notified_at") and (ref - parse_ts(t["due"]) < dt.timedelta(minutes=grace) or
+                                         task_auto() and account(run_conversation(t)["config"]) in limited_accounts(ref))
 
 
 TASK_BOX = re.compile(r"\s*(?:task|việc|viec)?\s*%s(\d+)\b" % CODE_PREFIX, re.I)   # header "Task AR7", question "AR7 (name) …"
@@ -1829,6 +1925,9 @@ def notify_routed(tasks, waits, ref, dry_run):
 
 def cmd_notify(a):
     ref = now()
+    held = [] if a.dry_run else resume_held(ref)
+    if held:
+        print("Went on after the usage limit: %s" % " ".join(map(code, held)))
     waits, _ = fold_task_waits(waiting_list(ref))   # one conversation stands for each task it asks about
     asked = {e["about_task"] for e in waits if e.get("about_task")}
     with store() as data:   # a task a conversation is asking about is reminded through that conversation
@@ -2472,7 +2571,7 @@ PHONE_TURN_H = 6       # one turn at most, its waits for Allow / Deny included
 # new conversation gets default_model().
 # MODEL_REFUSED: claude -p when the account may not use the turn's model right now while others still work: credits for it ("Fable
 # 5.2 requires usage credits. Switch to another model to continue."), its own limit, no access. --fallback-model does not cover
-# it. A session or weekly limit stops every model.
+# it. A session or weekly limit stops every model: see LIMIT.
 MODEL_REFUSED = re.compile(r"usage credits\b|switch to another model|\b(opus|sonnet|haiku|fable) limit\b|spend limit|issue with the selected model", re.I)
 FALLBACK_MODELS = ["opus", "sonnet"]   # after the default model; config.json `fallback_models` replaces the whole list, [] turns it off
 MODEL_CHANGED = (
@@ -3102,6 +3201,19 @@ def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=(), task=Non
     return "\n".join(out)
 
 
+def held_message(n, e, text, until):
+    """A turn stopped by the account's usage limit: nothing for the user to do."""
+    kind = L("5-hour limit", "hạn mức 5 giờ") if re.search(r"5-hour|session", text, re.I) else \
+        L("weekly limit", "hạn mức tuần") if "weekly" in text.lower() else L("usage limit", "hạn mức sử dụng")
+    out = ["💤 <b>%s</b>" % tg_label(code(n), conv_name(e)),
+           "• <code>%s</code> · %s" % (tg(e.get("repo") or "?"), L("the Claude account is at its %s", "tài khoản Claude đã hết %s") % kind), "",
+           L("It goes on by itself after %s, in the same conversation. Nothing to do.",
+             "Sẽ tự làm tiếp sau %s, ngay trong conversation đó. Bạn không cần làm gì.") % tg_when(until.isoformat(), now())]
+    if task_auto():
+        out.append(L("Other due tasks of this account wait until then too.", "Việc tới hạn khác của tài khoản này cũng chờ tới lúc đó."))
+    return "\n".join(out)
+
+
 DONE_SAID = re.compile(r"(?:\s*#?%s\d+\s*[:,-]?\s*(?:done|finished|xong|đã xong|da xong)\s*[.,;/]?)+\s*" % CODE_PREFIX, re.I)
 
 
@@ -3258,7 +3370,13 @@ def cmd_carry(a):
         with store() as data:
             t = next((x for x in data["tasks"] if x["id"] == n), None)
         e = run_conversation(t) if t else {}
-    key = wait = None
+    held = (t or {}).get("held") if new and not a.check_token else None   # what a usage limit stopped, with its conversation
+    if held:
+        old = transcript_of(held["session"])
+        if old:
+            e.update(session=held["session"], transcript=old, config=held.get("config"))
+    again = a.held or a.auto and bool(held)   # by itself after the reset; else the user's own word starts it
+    key = wait = limit = None
     ok, denied, whole = False, [], []
     try:
         with contextlib.suppress(OSError):   # a Mac asleep would not see the tap on Allow; ends with this process
@@ -3267,14 +3385,24 @@ def cmd_carry(a):
         while not key:   # one turn at a time: the tab's own, then the messages sent before this one
             if not new:
                 e, t = conversation_of(n)   # again each time: the message before this one may have opened a new conversation
-            fresh = new or not e.get("transcript")
+            fresh = not e.get("transcript")   # run_conversation has none, unless a usage limit stopped it
             if fresh or not working(e["session"]):
                 with wait_store(write=True) as w:
-                    if not phone_run_of(w, code(n) if fresh else e["session"]):
-                        key = code(n) if fresh else e["session"]
-                        w.setdefault("runs", {})[key] = {"pid": os.getpid(), "said": said[:300], "since": now().isoformat(), "code": n,
+                    own = code(n) if new or fresh else e["session"]
+                    if not phone_run_of(w, own):
+                        if not new:
+                            held = w.get("held", {}).pop(e.get("session"), None)
+                            if a.held and not held:   # the user went on with it at the computer meanwhile (phone_notice)
+                                return
+                        words = "\n".join(x for x in ((held or {}).get("said"), said) if x)
+                        if held and not fresh and (new or a.held):
+                            said = LIMIT_OVER
+                        elif a.held:
+                            said = words
+                        key = own
+                        w.setdefault("runs", {})[key] = {"pid": os.getpid(), "said": (words or said)[:300], "since": now().isoformat(), "code": n,
                                                             "root": folder_root(e.get("cwd"))}
-                        if a.auto:
+                        if a.auto and not (held or {}).get("approved"):
                             w["runs"][key]["unapproved"] = True   # nobody said run yet: its first request asks that
                         if new:
                             w["runs"][key]["task"] = n
@@ -3288,6 +3416,9 @@ def cmd_carry(a):
             time.sleep(AWAY_POLL_S)
         if fresh:
             e["session"] = str(uuid.uuid4())
+        if new and t and t.pop("held", None):
+            with store(write=True) as data:
+                next((x for x in data["tasks"] if x["id"] == n), {}).pop("held", None)
         hook_log("phone %s session=%s %s: %s" % (code(n), e["session"][:8], "new" if fresh else "resume", said[:80]))
         if a.check_token and new:
             body = run_checks(n, a.check_token)
@@ -3295,11 +3426,15 @@ def cmd_carry(a):
             body, denied = phone_turn(n, e, t, said, fresh, key, new)
         ok = True
     except Exception as x:
-        body = str(x) or repr(x)
+        body, limit = str(x) or repr(x), x if isinstance(x, UsageLimit) else None
     with wait_store() as w:
-        paused = w.get("runs", {}).get(key, {}).get("pause")
+        run = w.get("runs", {}).get(key, {})
+        paused, approved = run.get("pause"), not run.get("unapproved")
     if paused:
-        ok, body = False, paused
+        ok, body, limit = False, paused, None
+    stops = (held or {}).get("stops", 0) + 1 if again else 1
+    if stops > HELD_MAX:
+        limit = None
     sid = e.get("session") or "?"
     e["session"] = sid
     if new and key:   # this process ran the task: read it again (the run closed or snoozed it), the run is over
@@ -3311,9 +3446,19 @@ def cmd_carry(a):
             if t and t["status"] == "done" and t.get("result"):
                 ok, body, denied = True, t["result"], []
                 whole = chain_end(t, all_tasks(data))
+            if not t or t["status"] not in OPEN:
+                limit = None
+            elif limit and (t.get("phone_run") or {}).get("pid") != os.getpid():   # the run had postponed the task itself before the stop
+                limit, ok = None, True
             if t and t.get("phone_run", {}).get("pid") == os.getpid():
                 t.pop("phone_run", None)
-                if not ok and t["status"] in OPEN:
+                if limit:   # reminded already; the user's to decide on the phone until it had time to go on
+                    t["held"] = {"until": limit.until.isoformat(), "session": sid, "config": limit.config, "approved": approved, "stops": stops}
+                    t.update(status="pending", notified_at=now().isoformat(),
+                             phone_asked_at=max(limit.until, parse_ts(t["due"])).isoformat())
+                    t.pop("claimed", None)
+                    log_event(t, "held", body[:250], session="")
+                elif not ok and t["status"] in OPEN:
                     t["paused"] = {"at": now().isoformat(), "reason": body[:250], "session": sid}
                     log_event(t, "paused", body[:250])
             elif t and t.get("phone_run"):
@@ -3330,7 +3475,15 @@ def cmd_carry(a):
         if run.get("stopped") and not ok and not paused:   # ended by ask_remote: say why, not claude's "error_during_execution"
             body = L("⏹ Stopped at %s: that request got no answer, so the turn ended there.",
                      "⏹ Dừng ở %s: yêu cầu đó không được trả lời nên lượt này kết thúc.") % run["stopped"]
-        if wait and not ok:
+        wait = wait or (held or {}).get("wait")
+        if a.held and not key:
+            w.get("held", {}).pop(sid, None)
+        if limit and not new:
+            rec = dict(e, transcript=e.get("transcript") or transcript_of(sid), since=now().isoformat())
+            remember_code(w, n, dict({k: rec.get(k) for k in ("session", "cwd", "repo", "transcript", "title", "since")}, config=limit.config))
+            w.setdefault("held", {})[sid] = {"until": limit.until.isoformat(), "config": limit.config, "code": n, "said": words[:3000],
+                                             "stops": stops, "wait": wait}
+        elif wait and not ok:
             w["sessions"].setdefault(wait["session"], wait)   # nobody answered it: keep reminding
         if ok and not a.check_token:
             e = dict(e, transcript=e.get("transcript") or transcript_of(sid), since=now().isoformat())
@@ -3338,7 +3491,7 @@ def cmd_carry(a):
             remember_code(w, n, dict(rec, kind="question", text=q) if q else rec)
             if tab:   # it did not see this turn
                 w.setdefault("phone", {}).setdefault(sid, []).append(
-                    {"at": now().isoformat(), "said": said[:500], "result": body[:1500]})
+                    {"at": now().isoformat(), "said": words[:500], "result": body[:1500]})
             if q:   # waits again; the message below is its first reminder
                 w["sessions"][sid] = dict(rec, kind="question", text=q, reminded=[now().isoformat()], **{
                     ("about_task" if t["status"] in OPEN else "about_code") if t else "code_id": n})
@@ -3348,13 +3501,15 @@ def cmd_carry(a):
         buttons = task_message(t, now())[1]
         if buttons[0][0]["callback_data"].startswith("ar:%s:read" % code(n)):
             extra = ["--buttons", json.dumps([buttons[0]], ensure_ascii=False)]
-    message = phone_message(n, e, body, denied, ok, tab, unasked or (), t if new else None,
-                            read_only=bool(a.check_token), retry=bool(extra), chosen=chosen or (), whole=whole, switched=run.get("switched"))
+    message = held_message(n, e, body, max(limit.until, parse_ts(t["due"])) if new else limit.until) if limit else \
+        phone_message(n, e, body, denied, ok, tab, unasked or (), t if new else None,
+                      read_only=bool(a.check_token), retry=bool(extra), chosen=chosen or (), whole=whole, switched=run.get("switched"))
     sent, out = send(argv + ["--html", message] + extra) if argv else (False, "no notify command")
     notify_log(now(), [n], [sid], sent, out, via="phone")
     if new and key:
         start_next()
-    hook_log("phone %s session=%s %s" % (code(n), sid[:8], "done" if ok else "failed: " + body[:200]))
+    hook_log("phone %s session=%s %s" % (code(n), sid[:8], "done" if ok else
+                                         "held until %s: %s" % (limit.until.isoformat(), body[:120]) if limit else "failed: " + body[:200]))
 
 
 def default_model(config=None):
@@ -3419,7 +3574,10 @@ def phone_turn(n, e, t, said, fresh, key, new=False):
         # The conversation holds the message and whatever was done before the refusal: the next model goes on in it.
         refusal, prompt, start = refusal or str(res["result"]), MODEL_CHANGED, ["--resume", e["session"]]
     if res.get("is_error"):   # "errors" says why there was no turn at all, e.g. a conversation of another account
-        raise RuntimeError(str(res.get("result") or "; ".join(map(str, res.get("errors") or [])) or res.get("subtype") or "claude failed")[:500])
+        text = str(res.get("result") or "; ".join(map(str, res.get("errors") or [])) or res.get("subtype") or "claude failed")[:500]
+        if LIMIT.search(text):
+            raise UsageLimit(text, limit_end(e.get("transcript") or transcript_of(e["session"])), config)
+        raise RuntimeError(text)
     if refusal:
         with wait_store(write=True) as w:
             if key in w.get("runs", {}):
@@ -3430,7 +3588,7 @@ def phone_turn(n, e, t, said, fresh, key, new=False):
 def phone_notice(w, sid):
     """For a tab whose conversation went on from the phone meanwhile: what it missed. A process started after the turn
     has read it from the transcript already."""
-    turns, run = (w.get("phone") or {}).pop(sid, []), phone_run_of(w, sid)
+    turns, run, held = (w.get("phone") or {}).pop(sid, []), phone_run_of(w, sid), (w.get("held") or {}).pop(sid, None)
     since = (live_process(sid) or {}).get("startedAt") if turns else None
     turns = [x for x in turns if not since or since / 1000 < parse_ts(x["at"]).timestamp()]
     out = []
@@ -3442,6 +3600,10 @@ def phone_notice(w, sid):
     if run:
         out.append("[agent-reminder] A turn the user started from their phone is running on this conversation right now, in another "
                    "process (they wrote: %s). Do not start the same work; tell the user it is still running." % run["said"])
+    if held:
+        out.append("[agent-reminder] From their phone the user wrote to this conversation: %s\n  The account's usage limit cut that turn "
+                   "off, and it will not start again by itself now that they are here. If it is not done and still fits what they "
+                   "ask now, do it too." % held["said"])
     return "\n".join(out) or None
 
 
@@ -3685,6 +3847,7 @@ def main(argv=None):
     s.add_argument("--new", action="store_true", help="a follow-up task the user approved: run it in a new conversation")
     s.add_argument("--check-token")
     s.add_argument("--auto", action="store_true", help="the task started by itself: the user has not said run")
+    s.add_argument("--held", action="store_true", help="go on with a message a usage limit stopped, nothing on stdin")
     s.set_defaults(fn=cmd_carry)
     sub.add_parser("guard", help="phone tool lifecycle hook").set_defaults(fn=cmd_guard)
 

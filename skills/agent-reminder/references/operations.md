@@ -24,7 +24,8 @@ Contents: 1. Install · 2. Store and logs · 3. Hooks · 4. Tracking waiting con
 `~/.claude-agent-reminder/`:
 - `tasks.json`: follow-up tasks, guarded by flock (many sessions can write at once).
 - `waiting.json`: conversations waiting for the user (`sessions`); which conversation each code stands for, kept 30 days
-  (`codes`); turns running from the phone (`runs`) and turns an open tab has not been told about (`phone`).
+  (`codes`); turns running from the phone (`runs`), turns an open tab has not been told about (`phone`) and messages of the user
+  that a usage limit stopped (`held`).
 - `archive.jsonl`: tasks done / dropped more than 14 days ago.
 - `hook.log`: one line for every SessionStart run, every session that starts / stops waiting, every scheduled run that withdraws offers.
 - `notify.log`: every push message sent.
@@ -267,6 +268,20 @@ opens, before its prompt: seen 15/12 in VS Code) and then opens a tab whose firs
   Tested with Claude Code 2.1.358: resumed without `--model`, a conversation started on Opus stayed on Opus while the default was
   Sonnet; after a Haiku turn it stayed on Haiku; a turn refused on Fable went on with Sonnet and did what the message asked.
   `--fallback-model` does not cover this refusal (a 429). Which models an account may use differs per config dir.
+- **A usage limit of the account** (user 25/12/2026; on 24/12 AR350 and a message from the phone both ended on "You've hit your
+  5-hour limit · resets 4pm"). Session and weekly limits cover every model (`LIMIT`; "Opus limit" is `MODEL_REFUSED`). Claude Code
+  waits for the reset by itself only in an open window, not in `claude -p`. `carry` puts the turn aside with the time of the
+  reset, which Claude Code writes into the transcript next to the error (`quotaLimits.resetsAt`, `limit_end()`; not there: one
+  hour). A task: `held` on the task, status `pending`, `phone_asked_at` = the reset so that no conversation offers it before. A
+  message of the user: `held` in `waiting.json`, by session. `notify` (or the end of another run) calls `resume_held()` one
+  minute after the reset: `carry` with `--resume <same session>` and `LIMIT_OVER` as the prompt. Until then `run_due` starts no
+  task of the same config dir (`limited_accounts()`). `HELD_MAX` = 3 times by itself, then it is a failed run.
+  The user's own word goes first: `run` tries at once in the same conversation, `snooze` keeps `held` for the new time, `claim`
+  takes the task over (closed at the computer, the phone hears of it), and a prompt typed into the conversation at the computer takes a message over (`phone_notice`).
+  A task's one approval stays given (`held.approved`), "allow all" of the turn does not. `hook.log`: `held until …`,
+  `usage limit over, going on with …`.
+  Tested with Claude Code 2.1.358: a task cut off after its first step, with the error entry of 24/12 in its transcript, went on
+  with the second step and did not repeat the first. The limit itself was not reached for the test.
 ## 7. Per-repo channels (optional)
 `~/.claude-agent-reminder/routes.json` = `[{"name", "cwd", "cmd", "waits"?}]`.
 - A follow-up task whose `where` is inside `cwd` goes to `cmd`, with JSON `{"tasks": [{id, code, title, due, late}]}` on stdin.
