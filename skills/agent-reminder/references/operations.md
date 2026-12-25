@@ -29,8 +29,9 @@ Contents: 1. Install · 2. Store and logs · 3. Hooks · 4. Tracking waiting con
 - `hook.log`: one line for every SessionStart run, every session that starts / stops waiting, every scheduled run that withdraws offers.
 - `notify.log`: every push message sent.
 - `config.json`: `notify_cmd` and `script` (section 1), optional `claude_cmd` (the `claude` that runs turns from the phone),
-  `fallback_models` (default `["opus", "sonnet"]`: a turn the account's own model refuses with "requires usage credits" is
-  tried again with `--model`, each try logged in `hook.log` as `refused: …`; `[]` turns it off) and
+  `model` (the default model: the conversations due tasks start, and where a refused turn goes; without it Claude Code's `model`
+  setting, which `/model <name>` typed in any conversation overwrites for all), `fallback_models` (what follows when the turn's
+  model is refused, see `MODEL_REFUSED`: default the default model, then `["opus", "sonnet"]`; `[]` turns it off) and
   `lang` (`vi`: Telegram messages in Vietnamese; default English). `routes.json`: per-repo channels (section 7).
 - `away.json`: exists while away mode is on (section 4).
 A task `running` for more than 6 hours counts as stuck and is offered again. A task offered in another session within the last
@@ -250,6 +251,14 @@ opens, before its prompt: seen 15/12 in VS Code) and then opens a tab whose firs
   until the run ends. Another run that gets there waits in its PermissionRequest hook (`queued`), at most `AWAY_WAIT_MIN`. A
   task a tab is working on (busy) holds its folder too; the other way round `claim` only tells the tab who has the folder. Without `"auto_allow"` nothing tells reads apart: the first allowed request
   takes it. Not covered: a conversation that runs no AR, and what Claude Code's own permission rules allow without a request.
+- **The model of a phone turn** (user 25/12/2026: "the default is Sonnet, a conversation I run on another model keeps it, an error like
+  'Fable requires usage credits' goes over to the default"). `phone_turn` passes no `--model` for a conversation that exists: `claude
+  --resume` keeps the one it was last on. A new one gets config.json `model`. A refused try (`is_error` with `MODEL_REFUSED`) goes on with
+  `--resume <same session> --model <next>` and `MODEL_CHANGED` as the prompt, not the message again: the transcript already holds the
+  message, and what was done if the refusal came halfway. `hook.log`: `refused: … Next model: …`; the result message has a 🔁 line.
+  Tested with Claude Code 2.1.358: resumed without `--model`, a conversation started on Opus stayed on Opus while the default was
+  Sonnet; after a Haiku turn it stayed on Haiku; a turn refused on Fable went on with Sonnet and did what the message asked.
+  `--fallback-model` does not cover this refusal (a 429). Which models an account may use differs per config dir.
 ## 7. Per-repo channels (optional)
 `~/.claude-agent-reminder/routes.json` = `[{"name", "cwd", "cmd", "waits"?}]`.
 - A follow-up task whose `where` is inside `cwd` goes to `cmd`, with JSON `{"tasks": [{id, code, title, due, late}]}` on stdin.

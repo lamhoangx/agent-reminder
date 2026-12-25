@@ -2422,10 +2422,17 @@ def cmd_away(a):
 
 PHONE_BUSY_MIN = 60    # wait this long for a conversation that is working, then give up and say so
 PHONE_TURN_H = 6       # one turn at most, its waits for Allow / Deny included
-# claude -p when the account may not use its own model right now ("Fable 5.2 requires usage credits. Switch to another
-# model to continue."); --fallback-model does not cover it, so the turn is tried again with --model
-MODEL_REFUSED = re.compile(r"requires usage credits|switch to another model", re.I)
-FALLBACK_MODELS = ["opus", "sonnet"]   # config.json `fallback_models`; [] turns it off
+# The model of a turn (user 25/12/2026: "the default is Sonnet, a conversation I run on another model keeps it, and an error like
+# 'Fable requires usage credits' goes over to the default"). `claude --resume` keeps the model the conversation was last on; a
+# new conversation gets default_model().
+# MODEL_REFUSED: claude -p when the account may not use the turn's model right now while others still work: credits for it ("Fable
+# 5.2 requires usage credits. Switch to another model to continue."), its own limit, no access. --fallback-model does not cover
+# it. A session or weekly limit stops every model.
+MODEL_REFUSED = re.compile(r"usage credits\b|switch to another model|\b(opus|sonnet|haiku|fable) limit\b|spend limit|issue with the selected model", re.I)
+FALLBACK_MODELS = ["opus", "sonnet"]   # after the default model; config.json `fallback_models` replaces the whole list, [] turns it off
+MODEL_CHANGED = (
+    "[agent-reminder] The turn above ended because its model could not be used. You are another model now; nothing else changed. "
+    "Do what the message above asks. If part of it is done already, check what was done and go on from there; do not repeat it.")
 PHONE_REPLY_MAX = 3300 # how much of the reply the Telegram message carries (Telegram: 4096 with the rest)
 NOT_ABOUT_AN_AR = 4    # exit status of `say`: the bot treats the message as any other
 
@@ -3015,7 +3022,7 @@ def task_note(t, ok):
              "⏸ Việc chưa đóng: reply tin này để làm tiếp, hoặc bấm /done_%s.") % c
 
 
-def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=(), task=None, read_only=False, retry=False, chosen=(), whole=()):
+def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=(), task=None, read_only=False, retry=False, chosen=(), whole=(), switched=None):
     """The turn's result on Telegram. It starts with the code, so a reply to it goes on (HEAD_CODE). `tab`: the
     live_process that has the conversation open. It shows what it has in memory: Claude Desktop reads the transcript
     again on ⌘R, not when switching back to the conversation (seen 17/12/2026)."""
@@ -3025,6 +3032,8 @@ def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=(), task=Non
            "• <code>%s</code> · %s" % (tg(e.get("repo") or "?"), did[not ok]), "",
            md_html(body[:PHONE_REPLY_MAX]) + (L("\n… <i>(the rest is in the conversation)</i>", "\n… <i>(phần còn lại nằm trong conversation)</i>")
                                               if len(body) > PHONE_REPLY_MAX else "")]
+    if switched:
+        out += ["", tg(switched)]
     if unasked:
         out += ["", L("✅✅ Ran without asking (%d): ", "✅✅ Đã chạy không hỏi (%d): ") % len(unasked)
                 + "; ".join(tg(x) for x in unasked[:4]) + ("; …" if len(unasked) > 4 else "")]
@@ -3295,12 +3304,38 @@ def cmd_carry(a):
         if buttons[0][0]["callback_data"].startswith("ar:%s:read" % code(n)):
             extra = ["--buttons", json.dumps([buttons[0]], ensure_ascii=False)]
     message = phone_message(n, e, body, denied, ok, tab, unasked or (), t if new else None,
-                            read_only=bool(a.check_token), retry=bool(extra), chosen=chosen or (), whole=whole)
+                            read_only=bool(a.check_token), retry=bool(extra), chosen=chosen or (), whole=whole, switched=run.get("switched"))
     sent, out = send(argv + ["--html", message] + extra) if argv else (False, "no notify command")
     notify_log(now(), [n], [sid], sent, out, via="phone")
     if new and key:
         start_next()
     hook_log("phone %s session=%s %s" % (code(n), sid[:8], "done" if ok else "failed: " + body[:200]))
+
+
+def default_model(config=None):
+    """config.json "model", else Claude Code's own default. `/model <name>` typed in any conversation changes the latter for all:
+    on 25/12/2026 one tab went to Fable and the next due task ran on it and was refused."""
+    with contextlib.suppress(Exception):
+        found = load_config().get("model") or load_json(os.path.join(config or os.path.expanduser("~/.claude"), "settings.json"), {}).get("model")
+        if found and isinstance(found, str):
+            return found
+    return "default"
+
+
+def model_name(model):
+    m = re.search(r"(opus|sonnet|haiku|fable)(?:-(\d+)(?:-(\d{1,2}))?(?!\d))?", model)
+    return (m[1].capitalize() + (" " + ".".join(x for x in m.groups()[1:] if x) if m[2] else "")) if m else \
+        L("the default model", "model mặc định") if model == "default" else model
+
+
+def model_switched(refusal, model):
+    """The line of the result message for a turn that had to change its model."""
+    credits = re.search(r"\b((?:Opus|Sonnet|Haiku|Fable)(?: \d[\d.]*)?) [^.·]*usage credits", refusal)
+    limit = re.search(r"\b(Opus|Sonnet|Haiku|Fable) limit\b", refusal)
+    why = L("%s needs usage credits", "%s đòi mua thêm credit") % credits[1] if credits else \
+        L("%s is at its limit", "%s đã hết hạn mức") % limit[1] if limit else \
+        L("Its model could not be used (%s)", "Model của nó không dùng được (%s)") % cut(refusal, 100)
+    return L("🔁 %s, so this turn ran on %s.", "🔁 %s nên lượt này chạy bằng %s.") % (why, model_name(model))
 
 
 def phone_turn(n, e, t, said, fresh, key, new=False):
@@ -3314,18 +3349,20 @@ def phone_turn(n, e, t, said, fresh, key, new=False):
     note = PHONE_NOTE.format(about="%s (%s)" % (code(n), conv_name(e)), code=code(n), repo=e.get("repo") or "?", folder=cwd,
                              lang=L("the language the user writes in", "Vietnamese")) + (TASK_NOTE.format(code=code(n), script=SCRIPT) if t else "") + \
         (ONCE_NOTE if approve_once() else "")
-    fallback = load_config().get("fallback_models", FALLBACK_MODELS)
-    models = [None] + [m for m in (fallback if isinstance(fallback, list) else []) if m and isinstance(m, str)]
-    for i, model in enumerate(models):   # the account's own model, then the ones it may still use
-        r = subprocess.run([cmd, "-p", "--session-id" if fresh else "--resume", e["session"], "--output-format", "json",
+    config, refusal = (live or {}).get("base") or e.get("config"), None
+    first = load_config().get("model") if fresh else None   # None: what `claude` takes by itself
+    fallback = load_config().get("fallback_models", ([] if fresh else [default_model(config)]) + FALLBACK_MODELS)   # fresh: ran on the default
+    models = [first] + list(dict.fromkeys(m for m in (fallback if isinstance(fallback, list) else []) if m and isinstance(m, str) and m != first))
+    prompt, start = phone_prompt(said, n, e, t, fresh, new), \
+        (["--session-id", e["session"]] + (["--name", e["title"]] if e.get("title") else [])) if fresh else ["--resume", e["session"]]
+    for i, model in enumerate(models):
+        r = subprocess.run([cmd, "-p"] + start + ["--output-format", "json",
                             "--settings", turn_settings(), "--permission-mode", "default", "--append-system-prompt", note] +
                            (["--model", model] if model else []) +
-                           (["--name", e["title"]] if fresh and e.get("title") else []) +
                            # the task's own bookkeeping needs no tap; the work itself still asks
                            (["--allowedTools=" + ",".join("Bash(/usr/bin/python3 %s %s)" % (SCRIPT, x % code(n))
                                                           for x in ("claim %s", "done %s:*"))] if t else []),
-                           input=phone_prompt(said, n, e, t, fresh, new), cwd=cwd,
-                           env=claude_env((live or {}).get("base") or e.get("config"), key),
+                           input=prompt, cwd=cwd, env=claude_env(config, key),
                            capture_output=True, text=True, timeout=PHONE_TURN_H * 3600)
         try:
             res = json.loads(r.stdout.strip().splitlines()[-1])
@@ -3334,10 +3371,14 @@ def phone_turn(n, e, t, said, fresh, key, new=False):
         if not (res.get("is_error") and MODEL_REFUSED.search(str(res.get("result") or ""))) or i + 1 == len(models):
             break
         hook_log("phone %s session=%s refused: %s Next model: %s" % (code(n), e["session"][:8], str(res["result"])[:120], models[i + 1]))
-        if fresh:
-            e["session"] = str(uuid.uuid4())   # the refused try left a transcript under the first id: that id is taken
-    if res.get("is_error"):
-        raise RuntimeError(str(res.get("result") or res.get("subtype") or "claude failed")[:500])
+        # The conversation holds the message and whatever was done before the refusal: the next model goes on in it.
+        refusal, prompt, start = refusal or str(res["result"]), MODEL_CHANGED, ["--resume", e["session"]]
+    if res.get("is_error"):   # "errors" says why there was no turn at all, e.g. a conversation of another account
+        raise RuntimeError(str(res.get("result") or "; ".join(map(str, res.get("errors") or [])) or res.get("subtype") or "claude failed")[:500])
+    if refusal:
+        with wait_store(write=True) as w:
+            if key in w.get("runs", {}):
+                w["runs"][key]["switched"] = model_switched(refusal, model)
     return (res.get("result") or "").strip() or "(no text in the reply)", res.get("permission_denials") or []
 
 

@@ -149,7 +149,8 @@ Reply một tin có mã AR, hoặc tự gõ mã (`AR7 push đi`). Không cần b
 - **Cho phép hết lượt này** thì không hỏi nữa tới khi Claude trả lời xong: mọi lệnh đều chạy, kể cả xoá, push, gửi tin. Tin kết quả liệt kê những lệnh đã chạy như vậy. Luật `deny` của bạn vẫn có hiệu lực.
 - Tab đang mở sẵn conversation không hiện lượt này. Khi bạn gõ tiếp ở đó, Claude được báo phần đã bỏ lỡ. Muốn xem: bấm ⌘R trong app Claude Desktop, chỗ khác thì đóng conversation rồi mở lại.
 - `claude` lấy từ `claude_cmd` trong `config.json`, rồi `PATH`, rồi bản trong extension VS Code.
-- **Tài khoản đang không được dùng mô hình của nó** ("… requires usage credits. Switch to another model to continue."): lượt đó được chạy lại trên cùng tài khoản bằng `opus`, rồi `sonnet`. Muốn danh sách khác: `"fallback_models": ["sonnet"]` trong `config.json`; `[]` là tắt. Hết hạn mức chung của mọi mô hình thì lượt vẫn dừng và báo đúng câu đó.
+- **Chạy bằng model nào:** conversation đang có thì giữ model nó dùng gần nhất. Việc tới hạn mở conversation mới, chạy bằng model mặc định: `"model": "claude-sonnet-5-6"` trong `config.json`, không đặt thì theo mặc định của Claude Code. Nên đặt, vì gõ `/model <tên>` trong một conversation bất kỳ là đổi mặc định của Claude Code cho tất cả.
+- **Tài khoản đang không được dùng model đó** ("Fable 5.2 requires usage credits…", "You've hit your Opus limit…", không có quyền): lượt đó chạy tiếp ngay trong conversation ấy bằng model mặc định, tin kết quả có ghi rõ. Từ đó conversation dùng model mặc định. Model mặc định cũng bị từ chối thì tới `opus`, rồi `sonnet`. Muốn danh sách khác: `"fallback_models": ["sonnet"]`; `[]` là tắt. Hết hạn mức phiên hay hạn mức tuần thì model nào cũng dừng, lượt đó vẫn kết thúc.
 
 ### Duyệt việc tới hạn trên điện thoại
 

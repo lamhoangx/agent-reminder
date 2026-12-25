@@ -933,6 +933,14 @@ class HookCase(unittest.TestCase):
         self.assertEqual(r.returncode, status, r.stderr)
         return r
 
+    def models(self):
+        """The --model of each claude call; None: the conversation's own, or Claude Code's default for a new one."""
+        return [c["argv"][c["argv"].index("--model") + 1] if "--model" in c["argv"] else None for c in self.calls()]
+
+    def set_config(self, **more):
+        config = self.home / "config.json"
+        config.write_text(json.dumps(dict(json.loads(config.read_text()), **more)))
+
     def start(self, event, sid="aaaa1111", **extra):
         p = subprocess.Popen([sys.executable, str(SCRIPTS / "reminder.py"), "track"], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
@@ -1112,6 +1120,9 @@ if os.environ.get("FAKE_RUN"):   # what the agent does for the task: claim / don
 reply = os.environ.get("FAKE_REPLY", "Sent.")
 if reply == "crash":
     sys.exit("boom")
+if reply == "no turn":
+    print(json.dumps({"type": "result", "is_error": True, "subtype": "error_during_execution", "errors": ["Failed to resume session: x"]}))
+    sys.exit(1)
 if reply == "unanswered":   # what the PermissionRequest hook does when nobody answers: marks the run, interrupts the turn
     w = json.load(open(home + "/waiting.json"))
     w["runs"][os.environ["AGENT_REMINDER_PHONE"]]["stopped"] = "AR9"
@@ -1330,18 +1341,27 @@ class Phone(HookCase):
         self.assertIn("boom", msg[1])
         self.assertEqual(self.waiting()["sessions"]["cccc3333"]["text"], "Send the report?")
 
-    def test_a_turn_whose_model_is_refused_goes_on_with_the_next_model(self):
+    def test_a_refused_turn_goes_on_with_the_default_model_in_the_same_conversation(self):
         self.conversation()
+        (self.home / "settings.json").write_text(json.dumps({"model": "claude-sonnet-5-6"}))   # what /model saved
         self.env["FAKE_NO_CREDITS"] = "1"
         self.say("AR1 go")
         (msg,) = self.wait_sent(1)
-        self.assertIn("Sent.", msg[1])
-        self.assertNotIn("usage credits", msg[1])
-        first, second = [c["argv"] for c in self.calls()]
-        self.assertNotIn("--model", first)
-        self.assertEqual(second[second.index("--model") + 1], "opus")
-        self.assertEqual(second[second.index("--resume") + 1], "cccc3333")
+        self.assertIn("Sent.\n\n🔁 Fable 5.2 needs usage credits, so this turn ran on Sonnet 5.6.", msg[1])
+        self.assertEqual(self.models(), [None, "claude-sonnet-5-6"])           # first the model the conversation is on
+        first, second = self.calls()
+        self.assertEqual([c["argv"][c["argv"].index("--resume") + 1] for c in (first, second)], ["cccc3333"] * 2)
+        self.assertIn("AR1 go", first["prompt"])
+        self.assertTrue(second["prompt"].startswith("[agent-reminder] The turn above ended"))   # not the message a second time
         self.assertIn("refused: Fable 5.2 requires usage credits", (self.home / "hook.log").read_text())
+
+    def test_a_turn_that_is_not_refused_keeps_the_conversations_model(self):
+        self.set_config(model="claude-sonnet-5-6")
+        self.conversation()
+        self.say("AR1 go")
+        (msg,) = self.wait_sent(1)
+        self.assertEqual(self.models(), [None])
+        self.assertNotIn("🔁", msg[1])
 
     def test_every_model_refused_is_reported_and_no_fallback_tries_once(self):
         self.conversation()
@@ -1350,13 +1370,36 @@ class Phone(HookCase):
         (msg,) = self.wait_sent(1)
         self.assertIn("could not go on", msg[1])
         self.assertIn("requires usage credits", msg[1])
-        self.assertEqual([c["argv"][c["argv"].index("--model") + 1] if "--model" in c["argv"] else None for c in self.calls()],
-                         [None, "opus", "sonnet"])
-        config = self.home / "config.json"
-        config.write_text(json.dumps(dict(json.loads(config.read_text()), fallback_models=[])))
+        self.assertNotIn("🔁", msg[1])
+        self.assertEqual(self.models(), [None, "default", "opus", "sonnet"])   # nothing set: what Claude Code picks for the account
+        self.set_config(fallback_models=[])
         self.say("AR1 go")
         self.wait_sent(2)
-        self.assertEqual(len(self.calls()), 4)
+        self.assertEqual(len(self.calls()), 5)
+
+    def test_a_conversation_that_cannot_be_opened_says_why(self):
+        self.conversation()
+        self.env["FAKE_REPLY"] = "no turn"
+        self.say("AR1 go")
+        (msg,) = self.wait_sent(1)
+        self.assertIn("Failed to resume session: x", msg[1])
+        self.assertNotIn("error_during_execution", msg[1])
+
+    def test_what_counts_as_a_refused_model(self):
+        rem = load("reminder")
+        for text, line in (("Fable 5.2 requires usage credits. Switch to another model to continue.", "Fable 5.2 needs usage credits"),
+                           ("Claude stopped here because Fable 5.1 now requires usage credits.", "Fable 5.1 needs usage credits"),
+                           ("You've hit your Opus limit · resets 3:45pm", "Opus is at its limit"),
+                           ("There's an issue with the selected model (x). It may not exist or you may not have access to it.",
+                            "Its model could not be used (There's an issue")):
+            self.assertTrue(rem.MODEL_REFUSED.search(text), text)
+            self.assertIn("🔁 " + line, rem.model_switched(text, "opus"))
+        for text in ("You've hit your session limit · resets 3:45pm", "You've hit your weekly limit · resets Mon 12:00am · /usage-credits",
+                     "API Error: Server is temporarily limiting requests (not your usage limit)", "Not logged in · Please run /login"):
+            self.assertFalse(rem.MODEL_REFUSED.search(text), text)             # the same on every model
+        self.assertEqual([rem.model_name(x) for x in ("claude-sonnet-5-6", "claude-fable-5-2[1m]", "claude-haiku-4-5-20251001",
+                                                      "claude-opus-4-20250514", "opus", "default", "my-gateway/x")],
+                         ["Sonnet 5.6", "Fable 5.2", "Haiku 4.5", "Opus 4", "Opus", "the default model", "my-gateway/x"])
 
     def test_a_phone_turn_asks_permission_on_telegram_without_away_mode(self):
         self.env.update(AGENT_REMINDER_PHONE="1", AGENT_REMINDER_FORCE="0", CLAUDE_CODE_SESSION_ATTENDED="0")
@@ -1793,7 +1836,19 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.wait_sent(2)                                                    # AR2 started when AR1 ended, no `notify` between
         self.assertEqual([t["status"] for t in self.tasks()], ["done", "done"])
 
-    def test_a_due_task_whose_model_is_refused_runs_on_the_next_model(self):
+    def test_due_tasks_have_a_default_model_of_their_own(self):
+        """`/model fable` typed in one conversation changes Claude Code's default for all (25/12/2026)."""
+        self.env["AGENT_REMINDER_TASK_APPROVAL"] = "auto"
+        self.set_config(model="claude-sonnet-5-6")
+        (self.home / "settings.json").write_text(json.dumps({"model": "fable"}))
+        self.agent_closes_its_own("OK: 0 crashes")
+        self.task()
+        self.run_r("notify")
+        (msg,) = self.wait_sent(1)
+        self.assertEqual(self.models(), ["claude-sonnet-5-6"])
+        self.assertNotIn("🔁", msg[1])
+
+    def test_a_due_task_whose_model_is_refused_goes_on_in_the_same_conversation(self):
         self.env["AGENT_REMINDER_TASK_APPROVAL"] = "auto"
         self.env["FAKE_NO_CREDITS"] = "1"
         self.agent_closes_its_own("OK: 0 crashes")
@@ -1801,9 +1856,11 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.assertIn("Started: AR1", self.run_r("notify").stdout)
         (msg,) = self.wait_sent(1)
         self.assertIn("OK: 0 crashes", msg[1])
+        self.assertIn("so this turn ran on Opus.", msg[1])
+        self.assertEqual(self.models(), [None, "opus"])                        # it was on the default already: not that one again
         first, second = [c["argv"] for c in self.calls()]
-        self.assertEqual(second[second.index("--model") + 1], "opus")
-        self.assertNotEqual(first[first.index("--session-id") + 1], second[second.index("--session-id") + 1])   # the first id is taken
+        self.assertEqual(first[first.index("--session-id") + 1], second[second.index("--resume") + 1])   # what it did before is there
+        self.assertNotIn("--session-id", second)
         self.assertEqual([(t["status"], "paused" in t) for t in self.tasks()], [("done", False)])
 
     def test_a_chain_runs_in_order_and_ends_with_one_result(self):

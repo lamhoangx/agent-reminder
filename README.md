@@ -150,7 +150,8 @@ Reply to a message about an AR, or write its code yourself (`AR7 push it`). Away
 - **Allow all, this turn** stops the asking until Claude has replied: everything then runs, deleting, pushing and sending included. The result lists what ran that way. Your `deny` rules still apply.
 - A tab that already has the conversation open does not show the turn. Claude is told what it missed at your next message there. To see it: ⌘R in the Claude desktop app, elsewhere close the conversation and open it again.
 - `claude` is taken from `claude_cmd` in `config.json`, then `PATH`, then the VS Code extension.
-- **The account may not use its model right now** ("… requires usage credits. Switch to another model to continue."): the turn is tried again on the same account with `opus`, then `sonnet`. Another list: `"fallback_models": ["sonnet"]` in `config.json`; `[]` turns it off. A usage limit that covers every model still ends the turn with that message.
+- **Which model:** a conversation keeps the model it was last on. A due task starts a new one, on the default model: `"model": "claude-sonnet-5-6"` in `config.json`, without it Claude Code's own default. Better to set it: `/model <name>` typed in any one conversation changes Claude Code's default for all of them.
+- **The account may not use that model right now** ("Fable 5.2 requires usage credits…", "You've hit your Opus limit…", no access): the turn goes on in the same conversation on the default model, and the result says so. The conversation stays on it. Refused as well: `opus`, then `sonnet`. Another list: `"fallback_models": ["sonnet"]`; `[]` turns it off. A session or weekly limit covers every model and still ends the turn.
 
 ### Approve a due task on your phone
 
