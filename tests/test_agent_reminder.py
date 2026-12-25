@@ -470,6 +470,33 @@ class Codes(unittest.TestCase):
         self.assertNotIn("bbbb2222", out)
         self.assertNotIn("cccc3333", out)
 
+    def test_a_settled_item_is_closed_without_asking(self):
+        """User 25/12: a push that AR423 asked for was done and checked in another conversation, and the user was still told
+        to type "AR423 done". The session-start text carries the rule and its limits once, for waits and for due tasks."""
+        def start(sid):
+            out = self.run_r("hook", stdin=json.dumps({"session_id": sid, "source": "startup"})).stdout
+            return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out.strip() else ""
+
+        rule = "Close by yourself, without asking"
+        self.assertNotIn(rule, start("aaaa0000"))                                     # nothing open: nothing to close
+        self.run_r("add", "--title", "một", "--due", "now", "--run", "x")
+        ctx = start("bbbb2222")                                                       # a due task only
+        self.assertEqual(ctx.count(rule), 1)
+        self.assertIn("`already done`", ctx)
+        self.ask("aaaa1111", "Bạn có muốn tôi push sync.py lên main không?")
+        ctx = start("cccc3333")                                                       # a waiting conversation only
+        self.assertEqual(ctx.count(rule), 1)
+        self.assertLess(ctx.index("Focus on this conversation's own work first"), ctx.index(rule))
+        self.assertIn("still has to choose or approve", ctx)
+        self.run_r("add", "--title", "hai", "--due", "now", "--run", "x")
+        ctx = start("dddd4444")                                                       # both: said once
+        self.assertEqual(ctx.count(rule), 1)
+        self.assertIn("Close it the same way.", ctx)
+        n = json.loads(self.run_r("waiting", "--json").stdout)[0]["code"]
+        self.run_r("done", n, "--result", "commit 34e2ad7 is on origin/main")         # the command the rule names
+        self.assertIn("no conversation is waiting", self.run_r("waiting").stdout)
+        self.assertIn("already done", (REPO / "agents/agent-reminder-manager.md").read_text(encoding="utf-8"))
+
     def test_waiting_list_is_relayed_once(self):
         """AR122 16/12: a session wrote 'Cuộc khác đang chờ bạn: AR137 …' at the end of 5 replies, 4 of them after
         AR137 was answered. The reply that finishes the work uses the list up; the next prompt says so, once."""

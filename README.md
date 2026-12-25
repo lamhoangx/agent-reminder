@@ -53,6 +53,7 @@ Talk to Claude normally. There are no commands to learn.
 | "check this again this afternoon" | a follow-up task due this afternoon |
 | "remind me tomorrow at 9" | a follow-up task due tomorrow 9:00 |
 | "AR7 done" | AR7 is closed, your words become its result |
+| nothing, and what AR7 asks for is already done | Claude checks it (the commit is on the remote, CI passed), closes AR7 and tells you in one line. It asks when you still have something to choose |
 | "snooze AR7 until 17:00", "drop AR7" | postpone it, drop it |
 | "what is still waiting for me" | tasks and conversations still open |
 

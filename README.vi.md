@@ -55,6 +55,7 @@ Cứ nói chuyện với Claude như thường, không cần nhớ lệnh.
 | "chiều kiểm tra lại" | ghi việc chờ, hạn chiều nay |
 | "mai 9h nhắc tôi" | ghi việc chờ, hạn 9:00 mai |
 | "AR7 xong" | đóng AR7, lời bạn thành kết quả |
+| không cần nói gì, khi điều AR7 hỏi đã làm xong | Claude kiểm lại (commit đã có trên remote, CI đạt), tự đóng AR7 và báo một dòng. Còn điều bạn phải chọn thì vẫn hỏi |
 | "hoãn AR7 tới 17h", "bỏ AR7" | hoãn, bỏ |
 | "còn gì đang chờ tôi" | liệt kê việc chờ và conversation còn mở |
 

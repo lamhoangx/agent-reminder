@@ -3907,13 +3907,21 @@ FOCUS_FIRST = ("[agent-reminder] Focus on this conversation's own work first: wh
                "\"AR7 done\").")
 
 
+# User 25/12/2026: a push asked for in another conversation had been done and checked in this one, and the user was still
+# told to type "AR423 done": "if the check shows it is finished, close it by yourself".
+SETTLED = ("Close by yourself, without asking, an item that is already settled in full: what it asks for has been done and a "
+           "read-only check just now proves it (for example the commit it asks to push is on the remote): `/usr/bin/python3 "
+           "{0} done AR… --result \"<the proof>\"`, then tell the user in one line. It stays open when the user still has to "
+           "choose or approve something, when only a part is done, or when one quick command cannot prove it.").format(SCRIPT)
+
+
 def hook_text(fresh, recent, upcoming, waits, ref):
     rows = [FOCUS_FIRST] if waits or fresh else []
     if waits:
         rows.append("[agent-reminder] Other conversations stopped and are waiting for the user's decision (%d):" % len(waits))
         rows += ["- " + wait_line(e, ref) for e in waits[:5]]
         rows.append("At the END of the first reply that finishes the user's request, once only: run `/usr/bin/python3 {0} "
-                    "waiting` (the list above may be old) and close the reply with a short list: the line `Other "
+                    "waiting` (the list above may be old), close what is settled (next line), and end the reply with a short list: the line `Other "
                     "conversations waiting for you:` (in the user's language, e.g. `Cuộc khác đang chờ bạn:`), then one "
                     "`- ` list item for each conversation it still lists, each on a line of its own: `AR12 (conversation "
                     "name)`, a colon, what it asks in a few words. Never run them together in one line. None left: write "
@@ -3922,6 +3930,7 @@ def hook_text(fresh, recent, upcoming, waits, ref):
                     "User says \"AR… done\": `/usr/bin/python3 {0} done AR… --result \"<user's words>\"`; \"stop reminding AR…\": "
                     "`/usr/bin/python3 {0} waiting --clear AR…` (a code tagged \"(task)\" means the task stays open, only the "
                     "conversation's reminder stops).".format(SCRIPT))
+        rows.append(SETTLED + " A code tagged \"(task)\" closes the task too: the proof has to meet what the task checks.")
     if not (fresh or recent):
         return "\n".join(rows)
     if fresh:
@@ -3939,6 +3948,8 @@ def hook_text(fresh, recent, upcoming, waits, ref):
             "1. Call the Agent with subagent_type \"agent-reminder-manager\", prompt: \"Review follow-up tasks: %s\"." % ids,
             "   If there is no such agent: run `/usr/bin/python3 %s show %s` yourself and check as the agent would." % (SCRIPT, ids),
             "   A task the digest reports as done or dropped meanwhile: leave it out.",
+            "   A task the digest reports as `already done`, with evidence: do not ask about it. "
+            + ("Close it the same way." if waits else SETTLED),
             "2. Ask for approval with AskUserQuestion, one question per task (at most 4): "
             "Run in a new tab / Snooze until <time> / Drop. Do not run any task before it is approved.",
             "Write each code to the user as listed above, `AR7 (conversation name)`, never a bare AR7.",
