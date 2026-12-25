@@ -727,7 +727,7 @@ def close(a, status, ev, revision=None):
         log_event(t, ev, text)
         freed, whole = free_next(data, tid), chain_end(t, all_tasks(data))
     print("%s → %s: %s" % (task_label(t, titled=True), L(status, {"done": "xong", "cancelled": "bỏ"}[status]), t["title"]))
-    if (held or failed) and tell_phone_closed(t, None if held else failed):
+    if (held or failed) and tell_phone_closed(t, None if held else failed, (held or failed).get("msg")):
         print(L("Told the phone: its last message said this task would go on by itself.",
                 "Đã báo về điện thoại: tin trước đó ở đó nói việc này sẽ tự làm tiếp.") if held else
               L("Told the phone: its last message said this task could not run and was still open.",
@@ -740,13 +740,15 @@ def close(a, status, ev, revision=None):
         print("Stopped reminding the conversations asking about this task: %s." % ", ".join(asking))
 
 
-def tell_phone_closed(t, failed):
+def tell_phone_closed(t, failed, msg=None):
     """A run from the phone failed, so the last message there says "could not run the task … still open: reply run to try
-    again", and now a conversation at the computer closed the task: one message says so, or the failure stays the phone's
-    last word about a task that passed (user 25/12/2026, AR338). `failed`: the task's `paused` record; None: a usage limit
-    stopped the run and the last message says it goes on by itself (`held`). Nothing is sent
+    again", and now a conversation at the computer closed the task: that message is changed to say so, or the failure
+    stays the phone's last word about a task that passed (user 25/12/2026, AR338: "change the old failure message, do not
+    send a new one"). `failed`: the task's `paused` record; None: a usage limit stopped the run and the last message says
+    it goes on by itself (`held`). `msg`: the id the notify command printed for that message (sent_id, kept in the
+    record). Without one, or when the change is refused (the message is gone), a new message says it. Nothing is sent
     when the phone already hears of it: the run's own `done` (carry sends its result) or the bot's (it shows this
-    command's output). Returns True when the message went out."""
+    command's output). Returns True when the phone was told."""
     cwd = (t.get("origin") or {}).get("cwd")
     argv = channel(cwd)
     if PHONE_RUN or not session_id() or not argv:
@@ -760,6 +762,11 @@ def tell_phone_closed(t, failed):
                L("dropped at the computer, %s", "đã bỏ trên máy tính, %s")) % since)]
     if done and t.get("result"):
         out += ["", md_html(t["result"][:PHONE_REPLY_MAX])]
+    if msg:
+        ok, said = send(argv + ["--edit", str(msg), "--html", "\n".join(out)])
+        notify_log(now(), [t["id"]], [], ok, said or "edited %s" % msg, via="closed:edit")
+        if ok:
+            return True
     ok, said = send(argv + ["--html", "\n".join(out)])
     notify_log(now(), [t["id"]], [], ok, said, via="closed")
     return ok
@@ -1862,6 +1869,16 @@ def send(argv, stdin=None):
         return r.returncode == 0, (r.stdout + r.stderr).strip()
     except Exception as e:
         return False, repr(e)
+
+
+# A notify command that can change a message it sent prints `message_id=<id>` for it, and takes `--edit <id> --html <text>`
+# (exit 0 = changed, buttons gone). The id is the command's own: only it reads it. One that prints none is never asked.
+SENT_ID = re.compile(r"\bmessage_id=([\w:.@-]+)")
+
+
+def sent_id(out):
+    m = SENT_ID.search(out or "")
+    return m[1] if m else None
 
 
 def notify_log(ref, ids, sids, ok, out, via=None):
@@ -3506,6 +3523,12 @@ def cmd_carry(a):
                       read_only=bool(a.check_token), retry=bool(extra), chosen=chosen or (), whole=whole, switched=run.get("switched"))
     sent, out = send(argv + ["--html", message] + extra) if argv else (False, "no notify command")
     notify_log(now(), [n], [sid], sent, out, via="phone")
+    if sent and new and not ok and sent_id(out):   # the failed or held run's message: changed in place if the task is closed elsewhere
+        with store(write=True) as data:
+            x = next((x for x in data["tasks"] if x["id"] == n), None)
+            left = x and (x.get("held") or x.get("paused"))
+            if left and left.get("session") == sid:
+                left["msg"] = sent_id(out)
     if new and key:
         start_next()
     hook_log("phone %s session=%s %s" % (code(n), sid[:8], "done" if ok else

@@ -2457,6 +2457,21 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.run_r("release", "AR2")
         self.assertNotIn("held", self.tasks()[1])
 
+    def test_a_held_task_closed_at_the_computer_changes_its_message_too(self):
+        self.notify_prints_ids()
+        self.env.update(AGENT_REMINDER_TASK_APPROVAL="auto", FAKE_LIMIT="5-hour")
+        self.task()
+        self.run_r("notify")
+        self.wait_sent(1)
+        self.carries_end()
+        self.assertEqual(self.tasks()[0]["held"]["msg"], "77@-1001")
+        self.env["CLAUDE_CODE_SESSION_ID"] = "ffff6666"
+        self.run_r("claim", "AR1")
+        self.assertIn("would go on by itself", self.run_r("done", "AR1", "--result", "OK: 0 crashes").stdout)
+        args = self.wait_sent(2)[1]
+        self.assertEqual(args[:3], ["--edit", "77@-1001", "--html"])
+        self.assertIn("done at the computer, while it waited for the usage limit", args[3])
+
     def test_a_failed_run_dropped_at_the_computer_or_closed_by_the_bot(self):
         self.failed_run()
         self.assertNotIn("Told the phone", self.run_r("done", "AR1", "--result", "OK").stdout)   # the bot shows that line itself
@@ -2469,6 +2484,47 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.assertTrue(sent[2][1].startswith("🗑 <b>AR2 (Second)</b>\n• <code>repo</code> · dropped at the computer, after the run that failed at "), sent[2][1])
         self.task("Third")                                                    # never failed on the phone: nothing to correct there
         self.assertNotIn("Told the phone", self.run_r("done", "AR3", "--result", "OK").stdout)
+
+    def notify_prints_ids(self, edits=True):
+        """A notify command that can change its messages: prints the id of each one, takes --edit (or refuses it)."""
+        send = self.home / "send.sh"
+        record = send.read_text().split("\n", 1)[1]
+        send.write_text("#!/bin/sh\n%s%secho 'sent, message_id=77@-1001'\n" % (
+            "" if edits else 'if [ "$1" = --edit ]; then echo "message to edit not found" >&2; exit 1; fi\n', record))
+
+    def failed_message_id(self):
+        end = time.monotonic() + 5
+        while time.monotonic() < end and "msg" not in (self.tasks()[0].get("paused") or {}):
+            time.sleep(0.05)
+        return self.tasks()[0]["paused"].get("msg")
+
+    def test_a_failed_run_closed_at_the_computer_changes_its_message(self):
+        """User 25/12/2026: "change the old failure message, do not send a new one"."""
+        self.notify_prints_ids()
+        self.failed_run()
+        self.assertEqual(self.failed_message_id(), "77@-1001")
+        self.env["CLAUDE_CODE_SESSION_ID"] = "ffff6666"
+        self.run_r("claim", "AR1")
+        self.assertIn("Told the phone", self.run_r("done", "AR1", "--result", "OK: 0 crashes").stdout)
+        args = self.wait_sent(3)[2]
+        self.assertEqual(args[:3], ["--edit", "77@-1001", "--html"])
+        self.assertTrue(args[3].startswith("✅ <b>AR1 (Re-check crashes)</b>\n") and args[3].endswith("\n\nOK: 0 crashes"), args[3])
+        time.sleep(0.3)
+        self.assertEqual(len(self.wait_sent(3)), 3)                            # and no second message
+        self.assertIn("via=closed:edit ids=[1]", (self.home / "notify.log").read_text())
+
+    def test_a_failure_message_that_cannot_be_changed_gets_a_new_one(self):
+        self.notify_prints_ids(edits=False)
+        self.failed_run()
+        self.assertEqual(self.failed_message_id(), "77@-1001")
+        self.env["CLAUDE_CODE_SESSION_ID"] = "ffff6666"
+        self.assertIn("Told the phone", self.run_r("cancel", "AR1", "--note", "not needed").stdout)
+        (args,) = self.wait_sent(3)[2:]
+        self.assertEqual(args[0], "--html")
+        self.assertTrue(args[1].startswith("🗑 <b>AR1 (Re-check crashes)</b>"), args[1])
+        log = (self.home / "notify.log").read_text()
+        self.assertIn("via=closed:edit ids=[1] sessions=[] ok=False message to edit not found", log)
+        self.assertIn("via=closed ids=[1] sessions=[] ok=True", log)
 
     def test_run_twice_is_refused_while_it_runs(self):
         self.task()
@@ -2669,7 +2725,11 @@ class Telegram(unittest.TestCase):
             if not self.updates:
                 time.sleep(0.2)
             return 200, {"ok": True, "result": [self.updates.pop(0)] if self.updates else []}
-        return 200, {"ok": True, "result": True}
+        if method == "editMessageText" and body["message_id"] == 404:
+            return 400, {"ok": False, "error_code": 400, "description": "Bad Request: message to edit not found"}
+        if method == "editMessageText" and body["text"] == "same":
+            return 400, {"ok": False, "error_code": 400, "description": "Bad Request: message is not modified"}
+        return 200, {"ok": True, "result": {"message_id": 9} if method == "sendMessage" else True}
 
     def send(self, *argv):
         return subprocess.run([sys.executable, str(self.SCRIPT), *argv], capture_output=True, text=True, env=self.env, timeout=30)
@@ -2680,6 +2740,19 @@ class Telegram(unittest.TestCase):
         self.assertEqual(path, "/bot111:abc/sendMessage")
         self.assertEqual((body["chat_id"], body["text"], body["parse_mode"]), (42, "<b>AR1</b> done", "HTML"))
         self.assertNotIn("reply_markup", body)
+
+    def test_send_prints_the_message_id_and_edit_changes_that_message(self):
+        self.assertEqual(self.send("--html", "⚠️ <b>AR1</b> could not run").stdout.strip(), "message_id=9")
+        r = self.send("--edit", "9", "--html", "✅ <b>AR1</b> done at the computer")
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        path, body = self.api.calls[1]
+        self.assertEqual(path, "/bot111:abc/editMessageText")
+        self.assertEqual((body["chat_id"], body["message_id"], body["text"]), (42, 9, "✅ <b>AR1</b> done at the computer"))
+        r = self.send("--edit", "404", "--html", "x")                      # gone: reminder.py then sends a new message
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not changed", r.stderr)
+        self.assertEqual(self.send("--edit", "9", "--html", "same").returncode, 0)
+        self.assertEqual(self.send("--edit", "nine", "--html", "x").returncode, 2)
 
     def test_html_telegram_refuses_goes_out_plain(self):
         self.assertEqual(self.send("--html", "<broken>a &amp; b").returncode, 0)

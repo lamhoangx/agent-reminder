@@ -12,7 +12,9 @@ Contents: 1. Install · 2. Store and logs · 3. Hooks · 4. Tracking waiting con
   id), `./install.sh setup --telegram` sets `notify_cmd` to `examples/telegram.py` and `telegram_serve: true` in config.json,
   and starts a second launchd job `local.agent-reminder-telegram` (KeepAlive) running `telegram.py serve` (section 6).
 - Your own channel instead: `./install.sh setup --notify-cmd <script>` starts launchd (every 5 minutes), sends
-  through `<script> --html "<message>"` (Telegram HTML, exit 0 = sent) and remembers the command in
+  through `<script> --html "<message>"` (Telegram HTML, exit 0 = sent; optional: print `message_id=<id>` for the message
+  and take `--edit <id> --html "<message>"`, exit 0 = that message now says this and has no buttons, so a failed run's
+  message is changed in place when its task is closed at the computer; without it a second message says so) and remembers the command in
   `~/.claude-agent-reminder/config.json` (key `notify_cmd`) and drops `telegram_serve`. A plain `setup` keeps both;
   `setup --no-telegram` forgets them and stops both jobs. Without a notify command, follow-up tasks still show at the start of a new session, just no messages.
 - Update from GitHub: `./install.sh update` (fast-forward only; refuses local changes or local commits; then runs `setup`

@@ -4,7 +4,10 @@
   telegram.py --html "<message>" [--buttons '<inline_keyboard JSON>']
         The notify command: sends one message to TELEGRAM_CHAT_ID, exit 0 = sent. --buttons (away mode) is refused
         with exit 2 unless `serve` is running to receive the taps, so the conversation asks in the terminal instead
-        of waiting for an answer that cannot come.
+        of waiting for an answer that cannot come. Prints `message_id=<id>` for the message it sent.
+  telegram.py --edit <id> --html "<message>"
+        Changes that message to this text (its buttons go), exit 0 = changed. reminder.py uses it to correct a
+        failure message once the task is closed, in place of a second message.
   telegram.py serve
         Receives your taps and replies and passes them to reminder.py: away-mode answers, /away, /back, /done AR7.
         Only from TELEGRAM_CHAT_ID, which must be your own user id (a private chat with the bot). Telegram gives a
@@ -95,6 +98,24 @@ class Bot:
             del params["parse_mode"]   # HTML Telegram refuses (or cut at 4000): the same words, plain
             params["text"] = html.unescape(re.sub(r"<[^>]+>", "", text))[:4000]
             return self.call("sendMessage", params)
+
+    def edit(self, message_id, text):
+        """The message becomes this text, without buttons. A message that is gone raises: the caller sends a new one."""
+        params = {"chat_id": self.chat, "message_id": message_id, "text": text[:4000], "parse_mode": "HTML",
+                  "link_preview_options": {"is_disabled": True}}
+        try:
+            self.call("editMessageText", params)
+        except BotError as e:
+            said = str(e).lower()
+            if e.code != 400:
+                raise
+            if "not modified" in said:   # it says so already
+                return
+            if "parse" not in said and "entit" not in said:   # gone, or not this bot's
+                raise
+            del params["parse_mode"]
+            params["text"] = html.unescape(re.sub(r"<[^>]+>", "", text))[:4000]
+            self.call("editMessageText", params)
 
 
 def serving():
@@ -207,6 +228,9 @@ def cmd_serve():
 
 
 def cmd_send(argv):
+    edit = None
+    if len(argv) == 4 and argv[0] == "--edit" and argv[1].isdigit():
+        edit, argv = int(argv[1]), argv[2:]
     if not (len(argv) in (2, 4) and argv[0] == "--html" and argv[1] and (len(argv) == 2 or argv[2] == "--buttons")):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
@@ -215,9 +239,15 @@ def cmd_send(argv):
         print("not sent: answer buttons need `telegram.py serve` running to receive the taps", file=sys.stderr)
         return 2
     try:
-        Bot(*read_env()).send(argv[1], buttons)
+        bot = Bot(*read_env())
+        if edit:
+            bot.edit(edit, argv[1])
+        else:
+            sent = bot.send(argv[1], buttons)
+            if isinstance(sent, dict) and sent.get("message_id"):
+                print("message_id=%s" % sent["message_id"])   # reminder.py keeps it for --edit
     except (BotError, OSError, KeyError, ValueError) as e:
-        print("not sent: %r" % e, file=sys.stderr)
+        print("not %s: %r" % ("changed" if edit else "sent", e), file=sys.stderr)
         return 1
     return 0
 
