@@ -2628,6 +2628,71 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.assertIn("via=closed:edit ids=[1] sessions=[] ok=False message to edit not found", log)
         self.assertIn("via=closed ids=[1] sessions=[] ok=True", log)
 
+    conversation = Phone.conversation
+
+    def reminded(self, *sessions):
+        """Conversations that have waited 6 minutes, and the reminder `notify` sends about them."""
+        for n, sid in enumerate(sessions):
+            self.conversation(sid, "Send report %d?" % (n + 1))
+        w = self.waiting()
+        for e in w["sessions"].values():
+            e["since"] = (datetime.now().astimezone() - timedelta(minutes=6)).isoformat()
+        (self.home / "waiting.json").write_text(json.dumps(w))
+        self.run_r("notify")
+        return self.wait_sent(1)[0][1]
+
+    def typed_in(self, sid):
+        self.run_r("track", stdin=json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": sid, "cwd": "/somewhere/else"}))
+
+    def test_a_reminder_is_changed_when_its_conversation_is_answered_at_the_computer(self):
+        """User 25/12/2026: the phone was reminded at 14:28, the answer was typed at the computer at 14:35, and the message
+        on the phone still said "Waiting for your answer"."""
+        self.notify_prints_ids()
+        first = self.reminded("cccc3333")
+        self.assertIn("⏳ <b>Waiting for your answer</b> (1)", first)
+        self.assertEqual([r["msg"] for r in self.waiting()["reminders"]], ["77@-1001"])
+        self.typed_in("cccc3333")
+        args = self.wait_sent(2)[1]                                           # the hook itself does not wait for it
+        self.assertEqual(args[:3], ["--edit", "77@-1001", "--html"])
+        self.assertTrue(args[3].startswith("✅ <b>No longer waiting</b> (1)\n\n💬 <b>AR1 (Weekly report)</b>\n"), args[3])
+        self.assertRegex(args[3], r"• <code>else</code> · answered at the computer at \d\d:\d\d\n<blockquote>Send report 1\?</blockquote>$")
+        self.assertNotIn("/done_AR1", args[3])                                # nothing is left to do about it
+        self.assertNotIn("👉", args[3])
+        self.assertEqual(self.waiting()["reminders"], [])
+        shown = re.sub(r"<[^>]+>", "", args[3])                               # a reply to it still goes on in that conversation
+        self.assertEqual(load("reminder").said_target("and the second build?", shown), "AR1")
+        self.run_r("notify")
+        time.sleep(0.3)
+        self.assertEqual(len(self.wait_sent(2)), 2)                           # changed once
+
+    def test_a_reminder_keeps_the_conversations_that_still_wait(self):
+        self.notify_prints_ids()
+        self.assertIn("(2)", self.reminded("cccc3333", "dddd4444"))
+        self.typed_in("cccc3333")
+        text = self.wait_sent(2)[1][3]
+        waiting, over = text.split("✅ <b>No longer waiting</b> (1)")
+        self.assertIn("⏳ <b>Waiting for your answer</b> (1)", waiting)
+        self.assertIn("stop /done_AR2", waiting)
+        self.assertTrue(waiting.rstrip().endswith("👉 Reply to this message to answer."), waiting)   # one is left: no code needed
+        self.assertIn("AR1 (Weekly report)", over)
+        self.assertEqual(load("reminder").said_target("yes", re.sub(r"<[^>]+>", "", text)), "AR2")
+        self.assertEqual(len(self.waiting()["reminders"]), 1)
+        self.run_r("waiting", "--clear", "AR2")                               # ended some other way: `notify` sees it
+        self.run_r("notify")
+        text = self.wait_sent(3)[2][3]
+        self.assertIn("✅ <b>No longer waiting</b> (2)", text)
+        self.assertRegex(text, r"AR2 \(Weekly report\)</b>\n• <code>else</code> · no longer waiting since \d\d:\d\d\n")
+        self.assertNotIn("👉", text)
+        self.assertEqual(self.waiting()["reminders"], [])
+
+    def test_a_notify_command_that_gives_no_id_is_not_asked_to_change_a_message(self):
+        self.reminded("cccc3333")
+        self.assertNotIn("reminders", self.waiting())
+        self.typed_in("cccc3333")
+        self.run_r("notify")
+        time.sleep(0.3)
+        self.assertEqual(len(self.wait_sent(1)), 1)
+
     PARAGRAPH = Phone.PARAGRAPH
     LISTED = r"OK: 0 crashes\n- release 3.2.0\n  - 24 hours of data"
 

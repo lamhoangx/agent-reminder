@@ -113,6 +113,7 @@ Thêm: [SKILL.md](skills/agent-reminder/SKILL.md) (skill chạy thế nào trong
 Không dùng Telegram (mặc định) thì **không có gì rời khỏi máy**: nhắc chỉ hiện trong Claude Code. Thêm Telegram thì có thêm:
 
 - **Nhắc khi không mở phiên nào:** conversation đang chờ được nhắc sau 5, 15 và 45 phút; việc chờ tới hạn nhắc một lần. Tất cả gộp vào một tin.
+- **Tin nhắc không bị cũ:** bạn trả lời trên máy tính rồi thì tin trên điện thoại đổi thành "Không còn chờ … đã trả lời trên máy tính lúc 14:35".
 - **Duyệt việc tới hạn ngay trên điện thoại:** nút Chạy / Hoãn / Bỏ; Chạy mở conversation mới và gửi kết quả về.
 - **Chế độ vắng mặt:** trả lời hỏi quyền, hộp chọn và câu hỏi của Claude từ điện thoại.
 

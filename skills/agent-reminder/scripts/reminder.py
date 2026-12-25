@@ -927,6 +927,8 @@ def drop_old_waiting(w):
         w["held"] = {s: h for s, h in w["held"].items() if now() - parse_ts(h["until"]) < dt.timedelta(hours=WAITING_DROP_H)}
     if "phone" in w:
         w["phone"] = {s: ts for s, ts in w["phone"].items() if ts and parse_ts(ts[-1]["at"]) >= cutoff}
+    if "reminders" in w:   # as long as a wait is kept: after that nothing says how it ended
+        w["reminders"] = [r for r in w["reminders"] if now() - parse_ts(r["at"]) < dt.timedelta(hours=WAITING_DROP_H)]
 
 
 # waiting.json "relays": sessions whose start listed other waiting conversations. "told" at session start;
@@ -1383,6 +1385,7 @@ def cmd_track(a):
         if remote:
             # A new code below: a button on an older message must not answer it. pid: see remote_live.
             entry["remote"] = dict(remote, pid=os.getpid())
+    told = False   # a reminder on the phone shows the wait that ends here
     with wait_store(write=True) as w:
         if not PHONE_RUN and phone_run_of(w, sid) and remote_live(w["sessions"].get(sid) or {}):
             # A turn from the phone waits for Allow / Deny: the window of the same conversation being closed or typed in
@@ -1395,8 +1398,12 @@ def cmd_track(a):
                 entry["code_id"] = old["code_id"]                    # question changed: keep the code the user saw
             w["sessions"][sid] = entry
             hook_log("track session=%s %s wait %s: %s" % (sid[:8], ev, entry["kind"], (raw or entry["text"])[:80]))
-        elif w["sessions"].pop(sid, None):
+        elif sid in w["sessions"]:
+            old = w["sessions"].pop(sid)
             hook_log("track session=%s %s clear" % (sid[:8], ev))
+            # Typed there, or a permission prompt answered there. A tool that ran after a question answers nothing.
+            told = wait_over(w, old, "closed" if ev == "SessionEnd" else
+                             "answered" if ev == "UserPromptSubmit" or old.get("kind") == "permission" else "over")
         phone = phone_notice(w, sid) if relay == "tell" or (ev == "PostToolUse" and not entry) else None
         state = (w.get("relays") or {}).get(sid, {}).get("state")
         notice = relay == "tell" and state == "used"
@@ -1409,6 +1416,9 @@ def cmd_track(a):
         hook_log("track session=%s %s %s" % (sid[:8], ev, " + ".join(["relay notice"] * notice + ["phone notice"] * bool(phone))))
         print(json.dumps({"hookSpecificOutput": {"hookEventName": ev, "additionalContext": "\n".join(
             ([RELAY_USED] if notice else []) + ([phone] if phone else []))}}, ensure_ascii=False))
+    if told:   # that message is changed in a process of its own: the hook does not wait for Telegram
+        subprocess.Popen([sys.executable, SCRIPT, "settle"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
     if remote:
         ask_remote(sid, entry)
 
@@ -1858,10 +1868,15 @@ def tg_message(waits, tasks, ref):
     A conversation reminded for the first time: 3 lines (bold code and name; one • line: repo, kind, how long, the
     stop link; the question in a blockquote). One reminded before: a single • line under "Still waiting", without the
     question (it is in the earlier message). A due task: 2 lines. Every item keeps its /done_AR… link: the tap closes
-    it, and a reply to the message is matched to the item by it (DONE_LINK). One 👉 line ends each part."""
+    it, and a reply to the message is matched to the item by it (DONE_LINK). One 👉 line ends each part.
+    A wait with `over` (settle_reminders, changing a message already sent) no longer waits: it goes under "No longer
+    waiting" with how it ended in place of the link, after the 👉 line, which is about the ones still waiting."""
     out = []
     shown = waits[:8]
-    first, again = [e for e in shown if not e.get("reminded")], [e for e in shown if e.get("reminded")]
+    over = [e for e in shown if e.get("over")]   # no longer waiting: the message as settle_reminders changes it
+    live = [e for e in waits if not e.get("over")]
+    first = [e for e in shown if not e.get("over") and not e.get("reminded")]
+    again = [e for e in shown if not e.get("over") and e.get("reminded")]
     waited = lambda e: span_words(ref - parse_ts(e["since"]))
     stop = lambda e, c: (L("task done", "việc xong") if e.get("about_task") else L("stop", "thôi nhắc")) + " /done_%s" % c
     if first:
@@ -1884,10 +1899,18 @@ def tg_message(waits, tasks, ref):
             for e in again]
     if len(waits) > 8:
         out += ["", L("<i>… and %d more conversation(s).</i>", "<i>… và %d conversation nữa.</i>") % (len(waits) - 8)]
-    if waits:
-        out += ["", L("👉 Reply to this message to answer.", "👉 Reply tin này để trả lời.") if len(waits) == 1 else
+    if first or again:
+        out += ["", L("👉 Reply to this message to answer.", "👉 Reply tin này để trả lời.") if len(live) == 1 else
                 L("👉 Reply starting with the code: <code>%s your answer</code>",
                   "👉 Reply, ghi mã ở đầu: <code>%s câu trả lời</code>") % (wait_code((first or again)[0]) or "AR?")]
+    if over:   # after the 👉 line, which is about the others. What it asked stays; its link goes: nothing is left to do
+        if out:
+            out.append("")
+        out.append("✅ <b>%s</b> (%d)" % (L("No longer waiting", "Không còn chờ"), len(over)))
+        for e in over:
+            label, how = tg_label(wait_code(e) or "AR?", conv_name(e)), over_words(e["over"])
+            out += ["• <b>%s</b> · %s" % (label, how)] if e.get("reminded") else \
+                ["", "💬 <b>%s</b>" % label, "• <code>%s</code> · %s" % (tg(e.get("repo") or "?"), how), wait_quote(e)]
     if tasks:
         if out:
             out += ["", ""]
@@ -1942,6 +1965,62 @@ SENT_ID = re.compile(r"\bmessage_id=([\w:.@-]+)")
 def sent_id(out):
     m = SENT_ID.search(out or "")
     return m[1] if m else None
+
+
+# A reminder about waiting conversations is changed in place once they no longer wait (user 25/12/2026: answered at the
+# computer at 14:35, and the message of 14:28 on the phone still said "Waiting for your answer"). waiting.json "reminders"
+# keeps, for each such message the notify command gave an id for, the conversations as it showed them. The hook that sees
+# the answer marks them (wait_over) and starts `settle`, which changes the message; `notify` does the same for every other
+# way a wait ends (stopped from the phone, answered there, a new question, dropped as old), within its 5 minutes.
+REMINDER_KEYS = ("session", "since", "code_id", "about_task", "about_code", "title", "repo", "kind", "text", "choices", "reminded")
+
+
+def over_words(o):
+    at = parse_ts(o["at"]).strftime("%H:%M")
+    return {"answered": L("answered at the computer at %s", "đã trả lời trên máy tính lúc %s"),
+            "closed": L("its conversation was closed at %s", "conversation đã đóng lúc %s")}.get(
+                o.get("how"), L("no longer waiting since %s", "không còn chờ từ %s")) % at
+
+
+def wait_over(w, e, how):
+    """Marks wait e as over in the reminders that show it. True when there is a message to change."""
+    found = False
+    for rec in w.get("reminders") or []:
+        for s in rec["waits"][:8]:
+            if s["session"] == e.get("session") and s["since"] == e.get("since") and not s.get("over"):
+                s["over"], found = {"at": now().isoformat(), "how": how}, True
+    return found
+
+
+def settle_reminders():
+    """Changes each reminder that shows a conversation which no longer waits, and forgets those with none left waiting.
+    The change is tried once: a message that is gone stays as it was."""
+    if not load_json(WAITING, {}).get("reminders"):
+        return 0
+    todo = []
+    with wait_store(write=True) as w:
+        for rec in w.get("reminders") or []:
+            for s in rec["waits"][:8]:
+                cur = w["sessions"].get(s["session"])
+                if not s.get("over") and not (cur and cur["since"] == s["since"]):
+                    s["over"] = {"at": now().isoformat(), "how": "over"}
+            new = [s for s in rec["waits"][:8] if s.get("over") and not s["over"].get("shown")]
+            if new:
+                todo.append(json.loads(json.dumps(rec)))
+                for s in new:
+                    s["over"]["shown"] = True
+        if w.get("reminders"):
+            w["reminders"] = [rec for rec in w["reminders"] if not all(s.get("over") for s in rec["waits"][:8])]
+    for rec in todo:
+        argv = channel(rec.get("cwd"))
+        text = tg_message(rec["waits"], [], parse_ts(rec["at"])) + ("\n\n\n" + rec["tasks"] if rec.get("tasks") else "")
+        ok, out = send(argv + ["--edit", str(rec["msg"]), "--html", text]) if argv else (False, "no notify command")
+        notify_log(now(), [], [s["session"] for s in rec["waits"][:8] if s.get("over")], ok, out or "edited %s" % rec["msg"], via="over:edit")
+    return len(todo)
+
+
+def cmd_settle(a):
+    settle_reminders()
 
 
 def notify_log(ref, ids, sids, ok, out, via=None):
@@ -2008,6 +2087,8 @@ def cmd_notify(a):
     held = [] if a.dry_run else resume_held(ref)
     if held:
         print("Went on after the usage limit: %s" % " ".join(map(code, held)))
+    if not a.dry_run:
+        settle_reminders()
     waits, _ = fold_task_waits(waiting_list(ref))   # one conversation stands for each task it asks about
     asked = {e["about_task"] for e in waits if e.get("about_task")}
     with store() as data:   # a task a conversation is asking about is reminded through that conversation
@@ -2028,6 +2109,7 @@ def cmd_notify(a):
             r = phone_route((x.get("origin") or {}).get("cwd") if kind == 0 else x.get("cwd"), routes)
             groups.setdefault(chan(r), [[], [], r])[kind].append(x)
     ids, sids, asked, started = [], {}, [], []   # started: by themselves; asked: due tasks sent with Run / Snooze / Drop buttons, decided on the phone
+    kept = []   # the messages that can be changed once their conversations no longer wait (settle_reminders)
     for name, (g_tasks, g_waits, r) in groups.items():
         argv = channel(r["cwd"], [r]) if r else [NOTIFY_CMD] if NOTIFY_CMD else []
         if not argv and not a.dry_run:
@@ -2072,6 +2154,10 @@ def cmd_notify(a):
         if ok:
             ids += g_ids
             sids.update(g_sids)
+            if g_waits and sent_id(out):
+                kept.append({"msg": sent_id(out), "cwd": r["cwd"] if r else None, "at": ref.isoformat(),
+                             "waits": [{k: e[k] for k in REMINDER_KEYS if k in e} for e in g_waits],
+                             "tasks": tg_message([], g_tasks, ref) if g_tasks else ""})
         else:
             errors.append(out[-300:])
     if a.dry_run:
@@ -2092,6 +2178,8 @@ def cmd_notify(a):
                 e = w["sessions"].get(s)
                 if e and e["since"] == since:   # not a new wait since
                     e.setdefault("reminded", []).append(ref.isoformat())
+            if kept:
+                w.setdefault("reminders", []).extend(kept)
     if started:
         print("Started: %s" % " ".join(map(code, started)))
     if ids or sids:
@@ -2668,6 +2756,7 @@ NOT_ABOUT_AN_AR = 4    # exit status of `say`: the bot treats the message as any
 SAID_CODE = re.compile(r"(?<![\w/])%s\d+(?:\.\d+)?\b" % CODE_PREFIX, re.I)
 HEAD_CODE = re.compile(r"[^\w\n]*(%s\d+(?:\.\d+)?)\b" % CODE_PREFIX, re.I)   # "💬 AR7 (name)": how our messages start
 DONE_LINK = re.compile(r"/done_(%s\d+)" % CODE_PREFIX, re.I)                  # one per item in a reminder
+OVER_ITEM = re.compile(r"^(?:💬|•) (%s\d+) \(" % CODE_PREFIX, re.M)           # an item that no longer waits has no link (tg_message)
 
 PHONE_NOTE = (
     "The user's latest message was written on their phone (Telegram, through agent-reminder), about {about}. {code} is "
@@ -2806,7 +2895,8 @@ def said_target(text, replied):
     if child:
         return child.group(1)
     own, head = uniq(SAID_CODE.findall(text)), HEAD_CODE.match(replied)
-    shown = uniq(DONE_LINK.findall(replied)) or ([head.group(1).upper()] if head else [])
+    # A reminder changed to "no longer waiting" is still replied to, to go on in that conversation: its items, when no link is left.
+    shown = uniq(DONE_LINK.findall(replied)) or uniq(OVER_ITEM.findall(replied)) or ([head.group(1).upper()] if head else [])
     if len(shown) == 1:
         return shown[0]
     if shown:
@@ -4030,6 +4120,7 @@ def main(argv=None):
     s.add_argument("--held", action="store_true", help="go on with a message a usage limit stopped, nothing on stdin")
     s.set_defaults(fn=cmd_carry)
     sub.add_parser("guard", help="phone tool lifecycle hook").set_defaults(fn=cmd_guard)
+    sub.add_parser("settle", help="(started by track, run by notify) change the reminders whose conversations no longer wait").set_defaults(fn=cmd_settle)
 
     a = p.parse_args(argv)
     if a.fn in (cmd_hook, cmd_track):

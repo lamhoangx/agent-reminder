@@ -14,7 +14,8 @@ Contents: 1. Install · 2. Store and logs · 3. Hooks · 4. Tracking waiting con
 - Your own channel instead: `./install.sh setup --notify-cmd <script>` starts launchd (every 5 minutes), sends
   through `<script> --html "<message>"` (Telegram HTML, exit 0 = sent; optional: print `message_id=<id>` for the message
   and take `--edit <id> --html "<message>"`, exit 0 = that message now says this and has no buttons, so a failed run's
-  message is changed in place when its task is closed at the computer; without it a second message says so) and remembers the command in
+  message is changed in place when its task is closed at the computer, and a reminder when its conversation no longer
+  waits; without it a second message says the first, and the reminder stays as it was) and remembers the command in
   `~/.claude-agent-reminder/config.json` (key `notify_cmd`) and drops `telegram_serve`. A plain `setup` keeps both;
   `setup --no-telegram` forgets them and stops both jobs. Without a notify command, follow-up tasks still show at the start of a new session, just no messages.
 - Update from GitHub: `./install.sh update` (fast-forward only; refuses local changes or local commits; then runs `setup`
@@ -27,7 +28,10 @@ Contents: 1. Install · 2. Store and logs · 3. Hooks · 4. Tracking waiting con
 - `tasks.json`: follow-up tasks, guarded by flock (many sessions can write at once).
 - `waiting.json`: conversations waiting for the user (`sessions`); which conversation each code stands for, kept 30 days
   (`codes`); turns running from the phone (`runs`), turns an open tab has not been told about (`phone`) and messages of the user
-  that a usage limit stopped (`held`).
+  that a usage limit stopped (`held`); the reminders that can still be changed, each with the conversations as it showed
+  them (`reminders`, kept while one of them waits, 48 hours at most). A conversation answered at the computer: the hook
+  marks it there (`wait_over`) and starts `reminder.py settle`, which changes the message to "No longer waiting … answered
+  at the computer at 14:35" (`notify.log`: `via=over:edit`). Every other way a wait ends is seen by `notify`, within 5 minutes.
 - `archive.jsonl`: tasks done / dropped more than 14 days ago.
 - `hook.log`: one line for every SessionStart run, every session that starts / stops waiting, every scheduled run that withdraws offers.
 - `notify.log`: every push message sent.
