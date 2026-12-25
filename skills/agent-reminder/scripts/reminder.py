@@ -43,6 +43,7 @@ LOCK = os.path.join(HOME, "tasks.lock")
 ARCHIVE = os.path.join(HOME, "archive.jsonl")
 HOOK_LOG = os.path.join(HOME, "hook.log")
 SCRIPT = os.path.abspath(__file__)
+STARTED = time.monotonic()
 
 OFFER_QUIET_MIN = 20     # a task offered in another session within N minutes is not offered again
 STALE_RUNNING_H = 6      # a task 'running' for more than N hours is stuck: offer it again
@@ -294,10 +295,108 @@ def is_stale(task, ref=None):
         ref - parse_ts(c["at"]) > dt.timedelta(hours=STALE_RUNNING_H)
 
 
+# ---------- linked tasks ----------
+# User 25/12/2026: tasks that belong together ran side by side and got in each other's way. `after`: the tasks that must be
+# closed first; `part_of`: the task whose run recorded this one (set by `add` itself). Both only link: a chain is every task
+# reached through them. What two tasks do to the same folder is not declared but seen: hold_folder().
+
+LINKED_MAX = 6   # tasks of a chain shown at once: a check recorded anew every day makes a long one
+FAILED = re.compile(r"\W*(?:failed|fail|hong|khong dat|chua dat|loi)\b")   # on plain(): how a result says it did not pass
+
+
+def links(t):
+    return set(t.get("after") or ()) | ({t["part_of"]} if t.get("part_of") else set())
+
+
+def waits_for(t, tasks):
+    """The open tasks that must be closed before t."""
+    return [x for x in tasks if x["id"] in (t.get("after") or ()) and x["status"] in OPEN]
+
+
+def not_passed(t, tasks):
+    """The tasks before t that were dropped or did not pass: the user decides whether t still makes sense."""
+    before = [x for x in tasks if x["id"] in (t.get("after") or ())]
+    return [x for x in before if x["status"] == "cancelled" or x["status"] == "done" and FAILED.match(plain(x.get("result") or ""))]
+
+
+def all_tasks(data=None):
+    return archived() + (data or load_json(STORE, {"tasks": []}))["tasks"]
+
+
+def chain(t, tasks):
+    """Every task linked to t, t included, oldest first."""
+    ids, size = {t["id"]}, 0
+    while size != len(ids):
+        size = len(ids)
+        for x in tasks:
+            if x["id"] in ids or links(x) & ids:
+                ids |= {x["id"]} | links(x)
+    return sorted((x for x in tasks if x["id"] in ids), key=lambda x: x["id"])
+
+
+def chain_end(t, tasks):
+    """The other tasks of t's chain once the whole chain is closed, else []."""
+    group = chain(t, tasks)
+    return [] if any(x["status"] in OPEN for x in group) else [x for x in group if x["id"] != t["id"]]
+
+
+def chain_line(x):
+    return "%s %s [%s]%s" % (code(x["id"]), cut(x["title"], 80), x["status"], ": " + cut(x["result"], 300) if x.get("result") else "")
+
+
+def free_next(data, tid):
+    """Task tid is closed: what waited only for it is due now at the latest, asked about or started as a new one."""
+    freed = [t for t in data["tasks"] if tid in (t.get("after") or ()) and t["status"] == "pending" and not waits_for(t, data["tasks"])]
+    for t in freed:
+        t["due"] = max(parse_ts(t["due"]), now()).isoformat()
+        for key in ("notified_at", "phone_asked_at", "offers"):
+            t.pop(key, None)
+        log_event(t, "freed", code(tid))
+    return freed
+
+
+def link(data, t, after, part_of):
+    """Set the links of t from codes; dies on an unknown code or a circle."""
+    if after is not None:
+        t["after"] = list(dict.fromkeys(find(data, c)["id"] for c in after))
+        seen, todo = set(), list(t["after"])
+        while todo:
+            n = todo.pop()
+            if n == t["id"]:
+                die("%s would wait for itself" % code(n))
+            if n not in seen:
+                seen.add(n)
+                todo += next((x.get("after") or [] for x in data["tasks"] if x["id"] == n), [])
+        if not t["after"]:
+            del t["after"]
+    if part_of is not None:
+        t["part_of"] = find(data, part_of)["id"]
+        if t["part_of"] == t["id"]:
+            die("%s cannot be part of itself" % code(t["id"]))
+
+
+def related(t, tasks):
+    """Open tasks that may belong with t, not linked to it yet: named in its text, recorded by the same conversation, or in the
+    same folder with words of its title. Shown by `add`, the one moment an agent knows both sides."""
+    text = " ".join(str(t.get(k) or "") for k in ("title", "context", "precheck", "run"))
+    named = {int(n) for n in re.findall(r"\b%s(\d+)\b" % CODE_PREFIX, text)}
+    words = lambda x: {w for w in re.findall(r"\w+", plain(x["title"])) if len(w) > 3}
+    o, out = t["origin"], []
+    linked = {x["id"] for x in chain(t, tasks)}
+    for x in tasks:
+        if x["status"] in OPEN and x["id"] not in linked:
+            xo = x.get("origin") or {}
+            score = 9 * (x["id"] in named) + 3 * bool(o.get("session") and xo.get("session") == o["session"]) + \
+                (len(words(x) & words(t)) if xo.get("cwd") == o["cwd"] else 0)
+            if score > 1:
+                out.append((-score, x["id"], x))
+    return [x for _, _, x in sorted(out, key=lambda r: r[:2])[:5]]
+
+
 def due_list(data, ref=None):
     ref = ref or now()
     out = [t for t in data["tasks"]
-           if (t["status"] == "pending" and parse_ts(t["due"]) <= ref) or is_stale(t, ref)]
+           if (t["status"] == "pending" and parse_ts(t["due"]) <= ref and not waits_for(t, data["tasks"])) or is_stale(t, ref)]
     return sorted(out, key=lambda t: t["due"])
 
 
@@ -314,6 +413,9 @@ def line(t, ref=None):
         tag = " [running%s]" % (", stuck?" if is_stale(t, ref) else "")
     elif t["status"] != "pending":
         tag = " [%s]" % t["status"]
+    if t.get("after") and t["status"] == "pending":
+        before = waits_for(t, load_json(STORE, {"tasks": []})["tasks"])
+        tag = " [after %s]" % ", ".join(code(x["id"]) for x in before) if before else tag
     where = (t.get("origin") or {}).get("repo") or os.path.basename((t.get("origin") or {}).get("cwd") or "") or "?"
     timing = "due %s, %s" % (when(t["due"], ref), lateness(t, ref)) if t["status"] in OPEN \
         else "closed %s" % when(t.get("closed_at") or t["due"], ref)
@@ -338,6 +440,14 @@ def detail(t):
         rows.append("  last check (%s): %s" % (when(t["last_check"]["at"]), t["last_check"]["text"]))
     if t.get("claimed"):
         rows.append("  claimed: session %s at %s" % (t["claimed"].get("session"), when(t["claimed"]["at"])))
+    others = [x for x in chain(t, all_tasks()) if x["id"] != t["id"]]
+    if others:
+        near = sorted(others, key=lambda x: (x["id"] not in links(t), -x["id"]))[:LINKED_MAX]   # its own links, then the newest
+        rows.append("  linked tasks (their results are data to build on, do not redo their work)%s:" % (
+            "; %d older not shown" % (len(others) - len(near)) if len(others) > len(near) else ""))
+        rows += ["    " + chain_line(x) for x in sorted(near, key=lambda x: x["id"])]
+        if t["status"] in OPEN and not any(x["status"] in OPEN for x in others):
+            rows.append("  last open task of its chain: make --result the conclusion of the whole chain")
     return "\n".join(rows)
 
 
@@ -353,8 +463,10 @@ def emit(tasks, as_json, fmt=line, empty="(no follow-up tasks)"):
 # ---------- commands ----------
 
 def cmd_add(a):
+    if not (a.due or a.after):
+        die("--due is needed (or --after AR7: due as soon as that task is closed)")
     try:
-        due = parse_due(a.due)
+        due = parse_due(a.due or "now")
     except DueError as e:
         die(str(e))
     cwd = os.path.abspath(a.cwd or os.getcwd())
@@ -372,9 +484,21 @@ def cmd_add(a):
             t["check"] = a.check
             if not check_plan(t):
                 die("Unknown or invalid read check")
+        sid = origin["session"]
+        own = next((x for x in data["tasks"] if code(x["id"]) == PHONE_RUN or sid and x["status"] == "running"
+                    and (x.get("claimed") or {}).get("session") == sid), None)   # recorded while running a task: part of it
+        link(data, t, a.after, a.part_of or (code(own["id"]) if own else None))
         log_event(t, "created")
         data["tasks"].append(t)
-    print("Recorded follow-up task %s, due %s (%s)." % (task_label(t), when(due), due.strftime("%Y-%m-%d %H:%M")))
+        before, near = waits_for(t, data["tasks"]), related(t, data["tasks"])
+    print("Recorded follow-up task %s, due %s (%s)%s." % (task_label(t), when(due), due.strftime("%Y-%m-%d %H:%M"),
+          ", once %s is closed" % ", ".join(code(x["id"]) for x in before) if before else ""))
+    if t.get("part_of"):
+        print("Part of %s." % code(t["part_of"]))
+    if near:
+        print("Open tasks that may belong with it:\n" + "\n".join("- " + line(x) for x in near) +
+              "\nNeeds one of them closed first: `edit {0} --after AR…`. Same goal, any order: `edit {0} --part-of AR…`. "
+              "Same work: `cancel {0}` and `edit` the older one. None of these: leave it.".format(code(t["id"])))
 
 
 def cmd_list(a):
@@ -422,7 +546,13 @@ def cmd_claim(a):
         t["status"] = "running"
         t["claimed"] = {"session": sid, "at": now().isoformat()}
         log_event(t, "claimed")
+        before = waits_for(t, data["tasks"])
+        other = None if PHONE_RUN else folder_holder(load_json(WAITING, {}), folder_root((t.get("origin") or {}).get("cwd")), code(t["id"]))
     print("Claimed %s: %s" % (task_label(t, titled=True), t["title"]))
+    if before:
+        print("It comes after %s, still open: read the state of that work first." % ", ".join(code(x["id"]) for x in before))
+    if other and other != code(t["id"]):
+        print("%s is changing things in the same folder right now: only read until it is closed (`show %s`)." % (other, other))
 
 
 # ---------- run in a new tab ----------
@@ -593,7 +723,12 @@ def close(a, status, ev, revision=None):
         if status == "done":
             t["result"] = text
         log_event(t, ev, text)
+        freed, whole = free_next(data, tid), chain_end(t, all_tasks(data))
     print("%s → %s: %s" % (task_label(t, titled=True), L(status, {"done": "xong", "cancelled": "bỏ"}[status]), t["title"]))
+    if freed:
+        print(L("Next: %s.", "Việc kế tiếp: %s.") % ", ".join(task_label(x) for x in freed))
+    if whole:
+        print(L("The whole chain is closed:", "Cả chuỗi đã xong:") + "\n" + "\n".join("- " + chain_line(x) for x in whole[-LINKED_MAX:]))
     if asking:
         print("Stopped reminding the conversations asking about this task: %s." % ", ".join(asking))
 
@@ -659,6 +794,9 @@ def cmd_edit(a):
             if val is not None:
                 t[key] = val
                 changed.append(key)
+        if a.after is not None or a.part_of:
+            link(data, t, a.after, a.part_of)
+            changed += ["after"] * (a.after is not None) + ["part_of"] * bool(a.part_of)
         if a.due:
             try:
                 t["due"] = parse_due(a.due).isoformat()
@@ -1135,6 +1273,9 @@ def cmd_track(a):
                 hook_log("track session=%s PermissionRequest after the turn stopped: %s" % (sid[:8], entry["text"][:80]))
                 print(json.dumps(PHONE_STOP))
                 return
+            if allows and remote["reasons"] != [] and not hold_folder():
+                print(json.dumps(PHONE_STOP))
+                return
             if allows:
                 hook_log("track session=%s PermissionRequest allowed: %s" % (sid[:8], entry["text"][:80]))
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": ev, "decision": {"behavior": "allow"}}}))
@@ -1355,19 +1496,26 @@ def approve_once():
     return (os.environ.get("AGENT_REMINDER_TURN_APPROVAL") or load_config().get("turn_approval")) == "once"
 
 
-def run_due(tasks, ref):
-    """Starts the first of these due tasks unless one is at work already: two at once would work in the same folder. One
-    that waits for the user's Allow does not hold up the others. The rest starts at the next `notify`, 5 minutes later.
-    Returns (the ids that need no message now, started)."""
+def at_work():
+    """A task is being run now. One that waits, for the user's Allow or for the folder (hold_folder), does not count."""
     with store() as data:
         w = load_json(WAITING, {"sessions": {}})
-        asking = {(e.get("remote") or {}).get("phone") for e in w["sessions"].values() if remote_live(e)}
-        busy = any((t.get("phone_run") or {}).get("pid") and alive(t["phone_run"]["pid"]) and code(t["id"]) not in asking
-                   for t in data["tasks"])
+    idle = {(e.get("remote") or {}).get("phone") for e in w["sessions"].values() if remote_live(e)} | \
+           {key for key, r in (w.get("runs") or {}).items() if r.get("queued")}
+    return any((t.get("phone_run") or {}).get("pid") and alive(t["phone_run"]["pid"]) and code(t["id"]) not in idle
+               for t in data["tasks"])
+
+
+def run_due(tasks, ref):
+    """Starts the first of these due tasks unless one is at work already (at_work). The rest starts when that run ends
+    (start_next), at the latest with the `notify` after it. Returns (the ids that need no message now, started)."""
+    with store() as data:
+        doubt = {t["id"] for t in tasks if not_passed(t, all_tasks(data))}   # what it builds on failed: ask with buttons
+    tasks = [t for t in tasks if t["id"] not in doubt]
     ids = [t["id"] for t in tasks]
-    if busy:
-        return ids, []
     for t in tasks:
+        if at_work():   # again for each: `notify` and a run that just ended can be here at the same time
+            break
         try:
             approve_task(t["id"], auto=True)
             return ids, [t["id"]]
@@ -1377,6 +1525,17 @@ def run_due(tasks, ref):
             hook_log("auto run %s failed: %r" % (code(t["id"]), x))
             return [i for i in ids if i != t["id"]], []
     return ids, []
+
+
+def start_next():
+    """A run just ended: start the next due task now, not at the next `notify`. Sends nothing: that stays with `notify`."""
+    ref = now()
+    if task_auto():
+        asked = {e.get("about_task") for e in waiting_list(ref)}
+        with store() as data:
+            tasks = [t for t in due_list(data, ref) if needs_notify(t, ref) and phone_owned(t, ref) and t["id"] not in asked]
+        for n in run_due(tasks, ref)[1]:
+            hook_log("started %s right after the run before it" % code(n))
 
 
 def phone_owned(t, ref):
@@ -1430,6 +1589,9 @@ def task_message(t, ref):
                tg(o.get("repo") or os.path.basename(o.get("cwd") or "") or "?"), tg_when(t["due"], ref), late_words(t, ref).lower())]
     if run:
         out.append("<blockquote expandable>%s</blockquote>" % tg(cut(run, QUOTE_MAX)))
+    for x in not_passed(t, all_tasks()):
+        out.append(L("• ⚠️ Comes after %s, which did not pass: %s", "• ⚠️ Nối sau %s, việc đó không đạt: %s") % (
+            tg_label(code(x["id"]), task_conv(x)), tg(cut(x.get("result") or x["status"], 160))))
     if chk and chk.get("text"):
         out.append(L("• Last check: %s", "• Kiểm lần cuối: %s") % tg(cut(chk["text"], 120)))
     suffix = "v" + t["revision"][:12] if t.get("revision") else ""
@@ -1617,7 +1779,8 @@ def cmd_notify(a):
     waits, _ = fold_task_waits(waiting_list(ref))   # one conversation stands for each task it asks about
     asked = {e["about_task"] for e in waits if e.get("about_task")}
     with store() as data:   # a task a conversation is asking about is reminded through that conversation
-        tasks = [t for t in sorted(data["tasks"], key=lambda t: t["due"]) if needs_notify(t, ref) and t["id"] not in asked]
+        tasks = [t for t in sorted(data["tasks"], key=lambda t: t["due"])
+                 if needs_notify(t, ref) and t["id"] not in asked and not waits_for(t, data["tasks"])]
     routes = load_routes()
     chan = lambda r: r and (r.get("name") or r["cwd"])   # None: the default channel (NOTIFY_CMD)
     going = {chan(route_of((t.get("origin") or {}).get("cwd"), routes)) for t in tasks} | \
@@ -2025,7 +2188,8 @@ def ask_remote(sid, entry):
                 e.pop("remote", None)    # the terminal asks now: an ordinary wait from here on
         if PHONE_RUN and not decision and PHONE_RUN in (w.get("runs") or {}):
             w["runs"][PHONE_RUN]["stopped"] = code(n) if n else "?"
-    if PHONE_RUN and not decision:
+    allowed = decision and (decision["hookSpecificOutput"].get("decision") or {}).get("behavior") == "allow" if PHONE_RUN else None
+    if PHONE_RUN and (not decision or allowed and not hold_folder()):
         decision = PHONE_STOP
     hook_log("away session=%s %s %s" % (sid[:8], code(n) if n else "-", "answered on Telegram" if answered else
                                         "unanswered: the phone turn stops" if PHONE_RUN else "left to the terminal"))
@@ -2175,7 +2339,8 @@ RUN_HOW = (
     "does not approve what it writes outside (push, rollout, sync, deploy, sending messages): those still ask, and the "
     "request reaches their phone. Run claim separately. Stop as soon as the stated pass criteria are met. "
     "Reuse fresh evidence. Do not perform exploratory checks after success. Record completed steps with note. "
-    "Never repeat a side effect without first verifying its outcome.")
+    "Never repeat a side effect without first verifying its outcome. Work this task turns up but does not cover: record it with "
+    "`add` before closing this one (it is linked by itself; `--after {{code}}` when it must wait for this one).")
 RUN_SAID = "The user approved follow-up task {code} on Telegram: run it now. " + RUN_HOW.format(approval="Approving the task")
 AUTO_SAID = (
     "Follow-up task {code} is due and started by itself; the user set due tasks to run without a tap and has not seen this "
@@ -2557,6 +2722,7 @@ def run_checks(n, token):
         t.pop("paused", None)
         t.update(status="done", closed_at=now().isoformat(), result=body)
         log_event(t, "done", body)
+        free_next(data, n)
         drop_task_waits(n, "done", body)
     return body
 
@@ -2593,6 +2759,55 @@ def phone_turn_allows(sid, what, request):
                     request.update(parent=code(run.get("task") or run["code"]), number=len(asks))
                 w["sessions"][sid] = {"session": sid, "kind": "permission", "text": what, "since": now().isoformat(),
                                       "remote": {"pid": os.getpid()}}
+                return False
+        time.sleep(AWAY_POLL_S)
+
+
+# Two runs in one folder: reading side by side is harmless, changing things is not. A run started by itself may sit for
+# hours on its first Allow, and others start meanwhile (25/12/2026: AR349 and AR351 ran in the folder where AR300 waited).
+# So a run takes its folder at its first request that is more than reading or writing data, once that is allowed, and keeps
+# it to its end; another run that gets there waits inside its permission hook.
+
+def folder_root(cwd):
+    """The git working tree cwd is in (a worktree is one of its own), else cwd."""
+    top = cwd = os.path.realpath(cwd or ".")
+    while not os.path.exists(os.path.join(top, ".git")):
+        if top == os.path.dirname(top):
+            return cwd
+        top = os.path.dirname(top)
+    return top
+
+
+def folder_holder(w, root, me=None):
+    """The code of the run that is changing things in this folder: a phone turn, or a task a tab is working on now."""
+    for key, r in (w.get("runs") or {}).items():
+        if key != me and r.get("holds") and r.get("root") == root and alive(r["pid"]):
+            return code(r["code"])
+    for t in load_json(STORE, {"tasks": []})["tasks"]:
+        if t["status"] == "running" and not t.get("phone_run") and folder_root((t.get("origin") or {}).get("cwd")) == root and \
+                (live_process((t.get("claimed") or {}).get("session")) or {}).get("status") == "busy":
+            return code(t["id"])
+    return None
+
+
+def hold_folder():
+    """Called by a phone turn before its first change: waits until no other run holds the folder. False: the turn is over."""
+    end = STARTED + AWAY_WAIT_MIN * 60   # from the start of this hook, as its timeout counts: a wait for Allow is included
+    while True:
+        with wait_store(write=True) as w:
+            run = (w.get("runs") or {}).get(PHONE_RUN) or {}
+            if inactive(run) or run.get("stopped"):
+                return False
+            other = None if run.get("holds") or not run.get("root") else folder_holder(w, run["root"], PHONE_RUN)
+            if not other:
+                run.pop("queued", None)
+                run["holds"] = True
+                return True
+            if run.get("queued") != other:
+                hook_log("phone %s waits for the folder of %s" % (code(run["code"]), other))
+            run["queued"] = other
+            if time.monotonic() > end:
+                run.update(stopped=other, pause=L("%s was still changing files in the same folder", "%s vẫn đang sửa trong cùng thư mục") % other)
                 return False
         time.sleep(AWAY_POLL_S)
 
@@ -2659,7 +2874,7 @@ def task_note(t, ok):
              "⏸ Việc chưa đóng: reply tin này để làm tiếp, hoặc bấm /done_%s.") % c
 
 
-def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=(), task=None, read_only=False, retry=False, chosen=()):
+def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=(), task=None, read_only=False, retry=False, chosen=(), whole=()):
     """The turn's result on Telegram. It starts with the code, so a reply to it goes on (HEAD_CODE). `tab`: the
     live_process that has the conversation open. It shows what it has in memory: Claude Desktop reads the transcript
     again on ⌘R, not when switching back to the conversation (seen 17/12/2026)."""
@@ -2676,6 +2891,9 @@ def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=(), task=Non
         out += ["", L("🤖 Decided by itself (%d):", "🤖 Tự quyết theo khuyến nghị (%d):") % len(chosen)] + ["• " + tg(x) for x in chosen[:4]]
     out += [L("⛔ Not allowed: <code>%s</code>", "⛔ Không được phép: <code>%s</code>") % tg(("%s: %s" % (d.get("tool_name"), tool_brief(d.get("tool_input") or {})))[:150])
             for d in denied[:3]]
+    if whole:   # the chain ends here: its other results in the same message
+        out += ["", L("🏁 The whole chain is closed (%d tasks):", "🏁 Cả chuỗi %d việc đã xong:") % (len(whole) + 1)] + \
+            ["• %s %s: %s" % (code(x["id"]), tg(cut(x["title"], TITLE_MAX)), tg(cut(x.get("result") or x["status"], 160))) for x in whole[-LINKED_MAX:]]
     if retry:
         out += ["", L("⏸ Retry the read checks below.", "⏸ Có thể kiểm tra lại bằng nút chỉ đọc bên dưới.")]
     elif task:
@@ -2846,7 +3064,7 @@ def cmd_carry(a):
             t = next((x for x in data["tasks"] if x["id"] == n), None)
         e = run_conversation(t) if t else {}
     key = wait = None
-    ok, denied = False, []
+    ok, denied, whole = False, [], []
     try:
         with contextlib.suppress(OSError):   # a Mac asleep would not see the tap on Allow; ends with this process
             subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -2859,7 +3077,8 @@ def cmd_carry(a):
                 with wait_store(write=True) as w:
                     if not phone_run_of(w, code(n) if fresh else e["session"]):
                         key = code(n) if fresh else e["session"]
-                        w.setdefault("runs", {})[key] = {"pid": os.getpid(), "said": said[:300], "since": now().isoformat(), "code": n}
+                        w.setdefault("runs", {})[key] = {"pid": os.getpid(), "said": said[:300], "since": now().isoformat(), "code": n,
+                                                            "root": folder_root(e.get("cwd"))}
                         if a.auto:
                             w["runs"][key]["unapproved"] = True   # nobody said run yet: its first request asks that
                         if new:
@@ -2896,6 +3115,7 @@ def cmd_carry(a):
                 body = L("Stopped without closing the task. ", "Lượt chạy kết thúc khi việc vẫn mở. ") + body
             if t and t["status"] == "done" and t.get("result"):
                 ok, body, denied = True, t["result"], []
+                whole = chain_end(t, all_tasks(data))
             if t and t.get("phone_run", {}).get("pid") == os.getpid():
                 t.pop("phone_run", None)
                 if not ok and t["status"] in OPEN:
@@ -2933,9 +3153,11 @@ def cmd_carry(a):
         if buttons[0][0]["callback_data"].startswith("ar:%s:read" % code(n)):
             extra = ["--buttons", json.dumps([buttons[0]], ensure_ascii=False)]
     message = phone_message(n, e, body, denied, ok, tab, unasked or (), t if new else None,
-                            read_only=bool(a.check_token), retry=bool(extra), chosen=chosen or ())
+                            read_only=bool(a.check_token), retry=bool(extra), chosen=chosen or (), whole=whole)
     sent, out = send(argv + ["--html", message] + extra) if argv else (False, "no notify command")
     notify_log(now(), [n], [sid], sent, out, via="phone")
+    if new and key:
+        start_next()
     hook_log("phone %s session=%s %s" % (code(n), sid[:8], "done" if ok else "failed: " + body[:200]))
 
 
@@ -3114,13 +3336,15 @@ def main(argv=None):
                               "prints against what the user said, then tell the user one line with the AR code and due.\n"
                               "Full guide: SKILL.md next to scripts/, section 1.")
     s.add_argument("--title", required=True)
-    s.add_argument("--due", required=True, help="+2h | 15:30 | 15h | mai 9h | chieu | 2026-12-12 09:00")
+    s.add_argument("--due", help="+2h | 15:30 | 15h | mai 9h | chieu | 2026-12-12 09:00 (may be left out with --after)")
     s.add_argument("--run", required=True, help="what to do once approved, and what counts as pass / fail")
     s.add_argument("--context", help="what was done and where (repo, branch, commit, file, object id, env)")
     s.add_argument("--check", help="registered read-only profile:YYYY-MM-DD")
     s.add_argument("--precheck", help="quick read-only check that the task is ready to run")
     s.add_argument("--skill", help="skill to load when running")
     s.add_argument("--cwd", help="root directory of the task (default: current directory)")
+    s.add_argument("--after", nargs="*", metavar="ARn", help="not before these tasks are closed")
+    s.add_argument("--part-of", metavar="ARn", help="same goal as this task, in any order")
     s.set_defaults(fn=cmd_add)
 
     s = sub.add_parser("list", help="open tasks (pending / running)")
@@ -3180,6 +3404,8 @@ def main(argv=None):
     s.add_argument("id")
     for key in ("title", "context", "precheck", "run", "skill", "due", "check"):
         s.add_argument("--" + key)
+    s.add_argument("--after", nargs="*", metavar="ARn", help="not before these tasks are closed (no code: none)")
+    s.add_argument("--part-of", metavar="ARn", help="same goal as this task, in any order")
     s.set_defaults(fn=cmd_edit)
 
     sub.add_parser("hook", help="SessionStart hook (reads JSON on stdin)").set_defaults(fn=cmd_hook)

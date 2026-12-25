@@ -1618,6 +1618,11 @@ class Approval(HookCase):
         """What the fake claude runs for the task, e.g. ("claim", "done AR1 --result OK") for an agent that finishes it."""
         self.env["FAKE_RUN"] = " && ".join("%s %s %s" % (sys.executable, self.script, x) for x in steps)
 
+    def agent_closes_its_own(self, result="OK"):
+        """The fake claude closes the task it was started for, whichever that is."""
+        self.env["FAKE_RUN"] = "for x in 'claim' 'done --result \"%s\"'; do set -- $x; c=$1; shift; eval %s %s $c $AGENT_REMINDER_PHONE \"$@\"; done" % (
+            result, sys.executable, self.script)
+
     def check_task(self):
         import hashlib
         script = self.home / "check.py"
@@ -1640,7 +1645,7 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
 
     def test_due_tasks_run_by_themselves_one_at_a_time(self):
         self.env["AGENT_REMINDER_TASK_APPROVAL"] = "auto"
-        self.agent_does("claim AR1", "done AR1 --result OK")
+        self.agent_closes_its_own()
         self.env["FAKE_SLEEP"] = "2"
         self.task()
         self.task("Second")
@@ -1650,13 +1655,121 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.assertIn("AR1", msg[1])
         self.assertIn("The task is done", msg[1])
         self.assertIn("started by itself", self.calls()[0]["prompt"])
-        self.assertEqual(self.tasks()[1]["status"], "pending")
-        self.agent_does("claim AR2", "done AR2 --result OK")
-        end = time.time() + 5
-        while "Started: AR2" not in self.run_r("notify").stdout and time.time() < end:
-            time.sleep(0.2)
-        self.wait_sent(2)
+        self.wait_sent(2)                                                    # AR2 started when AR1 ended, no `notify` between
         self.assertEqual([t["status"] for t in self.tasks()], ["done", "done"])
+
+    def test_a_chain_runs_in_order_and_ends_with_one_result(self):
+        self.env["AGENT_REMINDER_TASK_APPROVAL"] = "auto"
+        self.task("First")
+        self.run_r("add", "--title", "Compare", "--run", "Compare with the first.", "--after", "AR1", "--cwd", str(self.folder))
+        self.assertIn("[after AR1]", self.run_r("list").stdout)
+        self.assertNotIn("AR2", self.run_r("due").stdout)
+        self.agent_closes_its_own("OK: 0 crashes")
+        self.assertIn("Started: AR1", self.run_r("notify").stdout)
+        first, last = self.wait_sent(2)
+        self.assertNotIn("whole chain", first[1])
+        self.assertIn("The whole chain is closed (2 tasks)", last[1])
+        self.assertIn("AR1 First: OK: 0 crashes", last[1])
+        prompt = self.calls()[1]["prompt"]                                   # what the first found is handed to the second
+        self.assertIn("AR1 First [done]: OK: 0 crashes", prompt)
+        self.assertIn("conclusion of the whole chain", prompt)
+
+    def test_a_task_after_one_that_failed_asks_first(self):
+        self.env["AGENT_REMINDER_TASK_APPROVAL"] = "auto"
+        self.task("First")
+        self.run_r("add", "--title", "Then", "--run", "Go on.", "--after", "AR1", "--cwd", str(self.folder))
+        self.run_r("done", "AR1", "--result", "KHÔNG ĐẠT: 3 crashes")
+        self.assertNotIn("Started", self.run_r("notify").stdout)
+        (msg,) = self.wait_sent(1)
+        self.assertIn("did not pass: KHÔNG ĐẠT: 3 crashes", msg[1])
+        self.assertIn("ar:AR2:run", msg[3])
+        self.assertEqual(self.calls(), [])
+
+    def test_a_task_recorded_by_a_run_is_part_of_it(self):
+        self.task("First")
+        self.env["CLAUDE_CODE_SESSION_ID"] = "ffff6666"
+        self.run_r("claim", "AR1")
+        self.assertIn("Part of AR1", self.run_r("add", "--title", "Second", "--due", "+1h", "--run", "x", "--cwd", str(self.folder)).stdout)
+        self.assertNotIn("chain", self.run_r("done", "AR1", "--result", "OK one").stdout)
+        self.assertNotIn("Part of", self.run_r("add", "--title", "Other", "--due", "+1h", "--run", "x", "--cwd", "/").stdout)   # AR1 is closed
+        self.assertIn("AR1 First [done]: OK one", self.run_r("done", "AR2", "--result", "OK two").stdout)
+
+    def test_a_long_chain_stays_short_on_screen(self):
+        self.task("Day 0")
+        for n in range(1, 10):
+            self.run_r("done", "AR%d" % n, "--result", "OK day %d" % n)
+            self.run_r("add", "--title", "Day %d" % n, "--due", "+1d", "--run", "x", "--part-of", "AR%d" % n, "--cwd", str(self.folder))
+        shown = self.run_r("show", "AR10").stdout
+        self.assertIn("3 older not shown", shown)
+        self.assertEqual(shown.count("[done]: OK day"), 6)
+        self.assertIn("AR9 Day 8 [done]: OK day 9", shown)
+
+    def test_links_refuse_circles_and_unknown_codes(self):
+        self.task("one")
+        self.run_r("add", "--title", "two", "--run", "x", "--after", "AR1")
+        self.assertIn("wait for itself", self.run_r("edit", "AR1", "--after", "AR2", status=2).stderr)
+        self.assertNotIn("after", self.tasks()[0])
+        self.run_r("edit", "AR1", "--after", "AR9", status=2)
+        self.run_r("add", "--title", "no due", "--run", "x", status=2)
+        self.run_r("edit", "AR2", "--after")                                  # no code: the link is gone
+        self.assertNotIn("after", self.tasks()[1])
+
+    def test_add_shows_open_tasks_that_may_belong_together(self):
+        self.task("Crash rate of the login screen")
+        self.task("Unrelated thing")
+        out = self.run_r("add", "--title", "Login screen: compare crash counts", "--due", "+1h", "--run", "x", "--cwd", str(self.folder)).stdout
+        self.assertIn("- AR1", out)
+        self.assertNotIn("- AR2", out)
+        self.assertIn("edit AR3 --after", out)
+
+    def test_one_run_at_a_time_changes_a_folder(self):
+        """25/12/2026: AR349 and AR351 ran in the folder where AR300 waited for its Allow."""
+        (self.home / "config.json").write_text(json.dumps({"auto_allow": True, "turn_approval": "once"}))
+        root = os.path.realpath(self.folder)
+        run = lambda n, **x: dict({"pid": os.getpid(), "said": "go", "code": n, "root": root}, **x)
+        (self.home / "waiting.json").write_text(json.dumps({"sessions": {}, "runs": {"AR1": run(1, holds=True), "AR2": run(2)}}))
+        self.env.update(AGENT_REMINDER_PHONE="AR2", AGENT_REMINDER_FORCE="0", CLAUDE_CODE_SESSION_ATTENDED="0")
+        (self.folder / "a.py").write_text("x = 1\n")
+        read = self.start("PermissionRequest", cwd=root, tool_name="Bash", tool_input={"command": "cat a.py"})
+        self.assertEqual(self.finish(read)["hookSpecificOutput"]["decision"]["behavior"], "allow")    # reading: at once
+        self.assertNotIn("holds", self.waiting()["runs"]["AR2"])
+        edit = self.start("PermissionRequest", cwd=root, tool_name="Edit",
+                          tool_input={"file_path": root + "/a.py", "old_string": "1", "new_string": "2"})
+        time.sleep(1.5)
+        self.assertIsNone(edit.poll())                                        # AR1 has the folder
+        self.assertEqual(self.waiting()["runs"]["AR2"]["queued"], "AR1")
+        w = self.waiting()
+        del w["runs"]["AR1"]
+        (self.home / "waiting.json").write_text(json.dumps(w))
+        self.assertEqual(self.finish(edit)["hookSpecificOutput"]["decision"]["behavior"], "allow")
+        self.assertTrue(self.waiting()["runs"]["AR2"]["holds"])
+
+    def test_a_run_approved_late_waits_for_the_folder(self):
+        """The Allow of AR1 comes hours later, while AR2 is changing the same folder."""
+        root = os.path.realpath(self.folder)
+        run = lambda n, **x: dict({"pid": os.getpid(), "said": "go", "code": n, "root": root}, **x)
+        (self.home / "waiting.json").write_text(json.dumps({"sessions": {}, "runs": {"AR1": run(1), "AR2": run(2, holds=True)}}))
+        self.env.update(AGENT_REMINDER_PHONE="AR1", AGENT_REMINDER_FORCE="0", CLAUDE_CODE_SESSION_ATTENDED="0")
+        ask = self.permission()
+        self.wait_sent(1)
+        self.run_r("answer", "AR1", "--pick", "allow")
+        time.sleep(1.5)
+        self.assertIsNone(ask.poll())
+        w = self.waiting()
+        self.assertEqual((w["runs"]["AR1"]["queued"], w["sessions"]), ("AR2", {}))
+        del w["runs"]["AR2"]
+        (self.home / "waiting.json").write_text(json.dumps(w))
+        self.assertEqual(self.finish(ask)["hookSpecificOutput"]["decision"], {"behavior": "allow"})
+
+    def test_a_worktree_is_a_folder_of_its_own(self):
+        rem = load("reminder")
+        (self.folder / ".git").mkdir()
+        (self.folder / "src").mkdir()
+        tree = self.home / "tree"
+        tree.mkdir()
+        (tree / ".git").write_text("gitdir: x")
+        self.assertEqual(rem.folder_root(self.folder / "src"), rem.folder_root(self.folder))
+        self.assertNotEqual(rem.folder_root(tree), rem.folder_root(self.folder))
 
     def test_a_failed_run_is_not_started_again_by_itself(self):
         self.env.update(AGENT_REMINDER_TASK_APPROVAL="auto", FAKE_REPLY="crash")

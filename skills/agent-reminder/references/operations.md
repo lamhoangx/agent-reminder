@@ -224,6 +224,19 @@ opens, before its prompt: seen 15/12 in VS Code) and then opens a tab whose firs
   `telegram-serve.alive`, and removes it on SIGTERM; `--buttons` is refused (exit 2) unless that file is under 120 s old, so
   away mode never waits on a tap nobody reads. 409 from `getUpdates` = another program reads this bot: logged, retried
   every 30 s. Log: `telegram-serve.log` (`install.sh log`).
+- **Linked tasks** (user 25/12/2026). `after` (ids) and `part_of` (id) in the task; `chain()` is every task reached through them,
+  archive included. `waits_for()` keeps a task out of `due_list` and `notify` while one before it is open; `free_next()` (in
+  `close()`) makes it due when the last one closes. `not_passed()`: a task before it was dropped or its result starts with
+  FAILED / HỎNG / KHÔNG ĐẠT / CHƯA ĐẠT / LỖI (`FAILED`), so with `auto` it goes out with buttons instead of starting. `detail()`
+  hands the linked results to the run. The result message of the last open task lists the others (`chain_end()`).
+- **Next start**: with `auto`, `carry` starts the next due task when a run ends (`start_next()`), not 5 minutes later. Still one
+  at a time, not counting runs that wait for an Allow or for a folder.
+- **One run changes a folder at a time** (`hold_folder()`). 25/12/2026 AR300 waited for its Allow, so it did not count as busy,
+  and AR349 and AR351 ran in the same folder. Reading and writing data stay free; the first request that is more than that
+  (`reasons` != [], once allowed) takes the folder (`holds` in the run's entry, `root` = git working tree, a worktree is its own)
+  until the run ends. Another run that gets there waits in its PermissionRequest hook (`queued`), at most `AWAY_WAIT_MIN`. A
+  task a tab is working on (busy) holds its folder too; the other way round `claim` only tells the tab who has the folder. Without `"auto_allow"` nothing tells reads apart: the first allowed request
+  takes it. Not covered: a conversation that runs no AR, and what Claude Code's own permission rules allow without a request.
 ## 7. Per-repo channels (optional)
 `~/.claude-agent-reminder/routes.json` = `[{"name", "cwd", "cmd", "waits"?}]`.
 - A follow-up task whose `where` is inside `cwd` goes to `cmd`, with JSON `{"tasks": [{id, code, title, due, late}]}` on stdin.

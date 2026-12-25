@@ -47,6 +47,15 @@ Write it so another session can do it without asking again:
 - `--skill`: the skill to load when running it, if any.
 - `--cwd <dir>`: when the task belongs to a repo other than the current directory.
 - Never write tokens, passwords or personal data.
+
+**Link tasks that belong together** (user 25/12/2026: related tasks ran side by side and got in each other's way):
+- `--after AR7 [AR8]`: this task needs the result of those. It is not due before they are closed, then starts by itself with
+  their results in its details; `--due` may be left out. One of them dropped or `FAILED`: the user is asked before it runs.
+- `--part-of AR7`: same goal, any order. A task recorded while running AR7 gets it by itself, so record it BEFORE `done AR7`.
+- `add` lists open tasks that may belong with the new one: read them and link, merge (`cancel` the new one, `edit` the older)
+  or leave it. Never record a second task for work an open one already covers. Later: `edit AR9 --after AR7` (no code: unlink).
+- Work with several steps that wait for something: one task per step, each `--after` the one before. The last one's `--run`
+  says what the conclusion of the whole chain must contain; its result message also lists the other results.
 Due time `--due`. Turn the user's words into a form the script reads:
 | The user says | Write |
 |---|---|
@@ -86,7 +95,8 @@ No task runs before the user picks "Run". Scheduled runs skip this whole section
   1. `reminder.py claim AR7`. Exit code 2 means another session is running it: tell the user, skip it.
   2. `reminder.py show AR7`: re-read the whole context. Work in the `where` directory (absolute path), load the `skill` if there is one.
   3. Follow `run`. Any step that writes outside (push, rollout, sync, deploy, sending messages) still follows the normal rules of the repo and memory: if those say ask first, ask first. Approving a follow-up task does not approve those steps.
-  4. Close it: `reminder.py done AR7 --result "OK: <evidence in 1 line>"` or `--result "FAILED: <cause>"`. Needs more waiting: `snooze`. Stopped halfway: `reminder.py release AR7`.
+  4. Close it: `reminder.py done AR7 --result "OK: <evidence in 1 line>"` or `--result "FAILED: <cause>"` (start with that word:
+     a task after it runs by itself only when it does not say FAILED / HỎNG / KHÔNG ĐẠT). Needs more waiting: `snooze`. Stopped halfway: `reminder.py release AR7`.
   5. Tell the user: the result first, then one next step.
 ## 4. AR codes: report done from anywhere
 Every follow-up task, and every waiting conversation once it is shown to the user, has an `AR<n>` code: one sequence, never reused. The code shows wherever a reminder does: the push message, the `[agent-reminder]` line, `list`, `waiting`.
