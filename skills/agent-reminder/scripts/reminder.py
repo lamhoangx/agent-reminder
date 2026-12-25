@@ -2422,6 +2422,10 @@ def cmd_away(a):
 
 PHONE_BUSY_MIN = 60    # wait this long for a conversation that is working, then give up and say so
 PHONE_TURN_H = 6       # one turn at most, its waits for Allow / Deny included
+# claude -p when the account may not use its own model right now ("Fable 5.2 requires usage credits. Switch to another
+# model to continue."); --fallback-model does not cover it, so the turn is tried again with --model
+MODEL_REFUSED = re.compile(r"requires usage credits|switch to another model", re.I)
+FALLBACK_MODELS = ["opus", "sonnet"]   # config.json `fallback_models`; [] turns it off
 PHONE_REPLY_MAX = 3300 # how much of the reply the Telegram message carries (Telegram: 4096 with the rest)
 NOT_ABOUT_AN_AR = 4    # exit status of `say`: the bot treats the message as any other
 
@@ -3310,18 +3314,28 @@ def phone_turn(n, e, t, said, fresh, key, new=False):
     note = PHONE_NOTE.format(about="%s (%s)" % (code(n), conv_name(e)), code=code(n), repo=e.get("repo") or "?", folder=cwd,
                              lang=L("the language the user writes in", "Vietnamese")) + (TASK_NOTE.format(code=code(n), script=SCRIPT) if t else "") + \
         (ONCE_NOTE if approve_once() else "")
-    r = subprocess.run([cmd, "-p", "--session-id" if fresh else "--resume", e["session"], "--output-format", "json",
-                        "--settings", turn_settings(), "--permission-mode", "default", "--append-system-prompt", note] +
-                       (["--name", e["title"]] if fresh and e.get("title") else []) +
-                       # the task's own bookkeeping needs no tap; the work itself still asks
-                       (["--allowedTools=" + ",".join("Bash(/usr/bin/python3 %s %s)" % (SCRIPT, x % code(n))
-                                                      for x in ("claim %s", "done %s:*"))] if t else []),
-                       input=phone_prompt(said, n, e, t, fresh, new), cwd=cwd, env=claude_env((live or {}).get("base") or e.get("config"), key),
-                       capture_output=True, text=True, timeout=PHONE_TURN_H * 3600)
-    try:
-        res = json.loads(r.stdout.strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        raise RuntimeError((r.stderr or r.stdout or "claude ended with status %d" % r.returncode).strip()[-500:])
+    fallback = load_config().get("fallback_models", FALLBACK_MODELS)
+    models = [None] + [m for m in (fallback if isinstance(fallback, list) else []) if m and isinstance(m, str)]
+    for i, model in enumerate(models):   # the account's own model, then the ones it may still use
+        r = subprocess.run([cmd, "-p", "--session-id" if fresh else "--resume", e["session"], "--output-format", "json",
+                            "--settings", turn_settings(), "--permission-mode", "default", "--append-system-prompt", note] +
+                           (["--model", model] if model else []) +
+                           (["--name", e["title"]] if fresh and e.get("title") else []) +
+                           # the task's own bookkeeping needs no tap; the work itself still asks
+                           (["--allowedTools=" + ",".join("Bash(/usr/bin/python3 %s %s)" % (SCRIPT, x % code(n))
+                                                          for x in ("claim %s", "done %s:*"))] if t else []),
+                           input=phone_prompt(said, n, e, t, fresh, new), cwd=cwd,
+                           env=claude_env((live or {}).get("base") or e.get("config"), key),
+                           capture_output=True, text=True, timeout=PHONE_TURN_H * 3600)
+        try:
+            res = json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise RuntimeError((r.stderr or r.stdout or "claude ended with status %d" % r.returncode).strip()[-500:])
+        if not (res.get("is_error") and MODEL_REFUSED.search(str(res.get("result") or ""))) or i + 1 == len(models):
+            break
+        hook_log("phone %s session=%s refused: %s Next model: %s" % (code(n), e["session"][:8], str(res["result"])[:120], models[i + 1]))
+        if fresh:
+            e["session"] = str(uuid.uuid4())   # the refused try left a transcript under the first id: that id is taken
     if res.get("is_error"):
         raise RuntimeError(str(res.get("result") or res.get("subtype") or "claude failed")[:500])
     return (res.get("result") or "").strip() or "(no text in the reply)", res.get("permission_denials") or []

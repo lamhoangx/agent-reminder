@@ -28,7 +28,9 @@ Contents: 1. Install · 2. Store and logs · 3. Hooks · 4. Tracking waiting con
 - `archive.jsonl`: tasks done / dropped more than 14 days ago.
 - `hook.log`: one line for every SessionStart run, every session that starts / stops waiting, every scheduled run that withdraws offers.
 - `notify.log`: every push message sent.
-- `config.json`: `notify_cmd` and `script` (section 1), optional `claude_cmd` (the `claude` that runs turns from the phone) and
+- `config.json`: `notify_cmd` and `script` (section 1), optional `claude_cmd` (the `claude` that runs turns from the phone),
+  `fallback_models` (default `["opus", "sonnet"]`: a turn the account's own model refuses with "requires usage credits" is
+  tried again with `--model`, each try logged in `hook.log` as `refused: …`; `[]` turns it off) and
   `lang` (`vi`: Telegram messages in Vietnamese; default English). `routes.json`: per-repo channels (section 7).
 - `away.json`: exists while away mode is on (section 4).
 A task `running` for more than 6 hours counts as stuck and is offered again. A task offered in another session within the last

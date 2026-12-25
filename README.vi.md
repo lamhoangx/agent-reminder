@@ -149,6 +149,7 @@ Reply một tin có mã AR, hoặc tự gõ mã (`AR7 push đi`). Không cần b
 - **Cho phép hết lượt này** thì không hỏi nữa tới khi Claude trả lời xong: mọi lệnh đều chạy, kể cả xoá, push, gửi tin. Tin kết quả liệt kê những lệnh đã chạy như vậy. Luật `deny` của bạn vẫn có hiệu lực.
 - Tab đang mở sẵn conversation không hiện lượt này. Khi bạn gõ tiếp ở đó, Claude được báo phần đã bỏ lỡ. Muốn xem: bấm ⌘R trong app Claude Desktop, chỗ khác thì đóng conversation rồi mở lại.
 - `claude` lấy từ `claude_cmd` trong `config.json`, rồi `PATH`, rồi bản trong extension VS Code.
+- **Tài khoản đang không được dùng mô hình của nó** ("… requires usage credits. Switch to another model to continue."): lượt đó được chạy lại trên cùng tài khoản bằng `opus`, rồi `sonnet`. Muốn danh sách khác: `"fallback_models": ["sonnet"]` trong `config.json`; `[]` là tắt. Hết hạn mức chung của mọi mô hình thì lượt vẫn dừng và báo đúng câu đó.
 
 ### Duyệt việc tới hạn trên điện thoại
 

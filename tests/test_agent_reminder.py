@@ -1098,6 +1098,14 @@ home, argv, prompt = os.environ["AGENT_REMINDER_HOME"], sys.argv[1:], sys.stdin.
 with open(home + "/claude.jsonl", "a") as f:
     f.write(json.dumps({"argv": argv, "prompt": prompt, "cwd": os.getcwd(), "phone": os.environ.get("AGENT_REMINDER_PHONE"),
                         "nested": os.environ.get("CLAUDECODE")}) + "\\n")
+refused = os.environ.get("FAKE_NO_CREDITS")   # "1": the account's own model is refused; "all": every model is
+if refused == "all" or refused and "--model" not in argv:
+    if "--session-id" in argv:   # the real one keeps a transcript of the refused turn: its session id is taken
+        os.makedirs(home + "/projects/p", exist_ok=True)
+        open(home + "/projects/p/%s.jsonl" % argv[argv.index("--session-id") + 1], "w").write("{}\\n")
+    print(json.dumps({"type": "result", "is_error": True, "permission_denials": [],
+                      "result": "Fable 5.2 requires usage credits. Switch to another model to continue."}))
+    sys.exit(1)
 time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
 if os.environ.get("FAKE_RUN"):   # what the agent does for the task: claim / done
     os.system(os.environ["FAKE_RUN"])
@@ -1321,6 +1329,34 @@ class Phone(HookCase):
         self.assertNotIn("Ran without asking", msg[1])
         self.assertIn("boom", msg[1])
         self.assertEqual(self.waiting()["sessions"]["cccc3333"]["text"], "Send the report?")
+
+    def test_a_turn_whose_model_is_refused_goes_on_with_the_next_model(self):
+        self.conversation()
+        self.env["FAKE_NO_CREDITS"] = "1"
+        self.say("AR1 go")
+        (msg,) = self.wait_sent(1)
+        self.assertIn("Sent.", msg[1])
+        self.assertNotIn("usage credits", msg[1])
+        first, second = [c["argv"] for c in self.calls()]
+        self.assertNotIn("--model", first)
+        self.assertEqual(second[second.index("--model") + 1], "opus")
+        self.assertEqual(second[second.index("--resume") + 1], "cccc3333")
+        self.assertIn("refused: Fable 5.2 requires usage credits", (self.home / "hook.log").read_text())
+
+    def test_every_model_refused_is_reported_and_no_fallback_tries_once(self):
+        self.conversation()
+        self.env["FAKE_NO_CREDITS"] = "all"
+        self.say("AR1 go")
+        (msg,) = self.wait_sent(1)
+        self.assertIn("could not go on", msg[1])
+        self.assertIn("requires usage credits", msg[1])
+        self.assertEqual([c["argv"][c["argv"].index("--model") + 1] if "--model" in c["argv"] else None for c in self.calls()],
+                         [None, "opus", "sonnet"])
+        config = self.home / "config.json"
+        config.write_text(json.dumps(dict(json.loads(config.read_text()), fallback_models=[])))
+        self.say("AR1 go")
+        self.wait_sent(2)
+        self.assertEqual(len(self.calls()), 4)
 
     def test_a_phone_turn_asks_permission_on_telegram_without_away_mode(self):
         self.env.update(AGENT_REMINDER_PHONE="1", AGENT_REMINDER_FORCE="0", CLAUDE_CODE_SESSION_ATTENDED="0")
@@ -1756,6 +1792,19 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.assertIn("started by itself", self.calls()[0]["prompt"])
         self.wait_sent(2)                                                    # AR2 started when AR1 ended, no `notify` between
         self.assertEqual([t["status"] for t in self.tasks()], ["done", "done"])
+
+    def test_a_due_task_whose_model_is_refused_runs_on_the_next_model(self):
+        self.env["AGENT_REMINDER_TASK_APPROVAL"] = "auto"
+        self.env["FAKE_NO_CREDITS"] = "1"
+        self.agent_closes_its_own("OK: 0 crashes")
+        self.task()
+        self.assertIn("Started: AR1", self.run_r("notify").stdout)
+        (msg,) = self.wait_sent(1)
+        self.assertIn("OK: 0 crashes", msg[1])
+        first, second = [c["argv"] for c in self.calls()]
+        self.assertEqual(second[second.index("--model") + 1], "opus")
+        self.assertNotEqual(first[first.index("--session-id") + 1], second[second.index("--session-id") + 1])   # the first id is taken
+        self.assertEqual([(t["status"], "paused" in t) for t in self.tasks()], [("done", False)])
 
     def test_a_chain_runs_in_order_and_ends_with_one_result(self):
         self.env["AGENT_REMINDER_TASK_APPROVAL"] = "auto"
