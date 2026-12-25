@@ -935,8 +935,11 @@ class HookCase(unittest.TestCase):
         send.write_text('#!/bin/sh\n/usr/bin/python3 -c \'import json,sys; print(json.dumps(sys.argv[1:]))\' "$@" '
                         '>> "$AGENT_REMINDER_HOME/sent.jsonl"\n')
         send.chmod(0o755)
+        # Not the session running the tests. With its CLAUDE_PROJECT_DIR the hooks took that session's project as theirs,
+        # and an edit in the test's folder, a temporary one, was scratch outside it: allowed at once, unlisted, without
+        # waiting for the folder (two tests failed whenever a Claude Code session ran them, 25/12/2026).
         self.env = dict(os.environ, AGENT_REMINDER_HOME=str(self.home), AGENT_REMINDER_FORCE="1",
-                        CLAUDE_CODE_SESSION_ID="", CLAUDE_CONFIG_DIR=str(self.home),
+                        CLAUDE_CODE_SESSION_ID="", CLAUDE_CONFIG_DIR=str(self.home), CLAUDE_PROJECT_DIR="",
                         AGENT_REMINDER_NOTIFY_CMD=str(send))
         self.procs = []
 
