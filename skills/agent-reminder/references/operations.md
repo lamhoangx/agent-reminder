@@ -103,10 +103,21 @@ A task `running` for more than 6 hours counts as stuck and is offered again. A t
   "Stop hook feedback" and tells the model hook text is not a message or approval from the user (seen live 14/12/2026), so
   SKILL.md has the agent ask an irreversible step again through AskUserQuestion. Esc while a hook waits kills it (no
   leftover process) before its clean-up: `remote.pid` lets `answer` (exit 3) and `remind_waiting` see the hook is gone.
-- A permission message (`asked_for`, user 21/12/2026: too long) is one line saying what it does: the tool's `description`,
-  else the command cut to `SUMMARY_MAX`. `risks()` (`RISKS` on the command or inline code and the tool name, `SENSITIVE`
-  and outside-the-repo for file edits) adds ⚠️ with the reasons and the command in a collapsed blockquote; a file edit
-  always gets its change collapsed. A Telegram blockquote cannot hold `<pre>`: that part is plain text.
+- A permission message (`asked_for`) holds words, no code (user 25/12/2026: could not tell what was asked for or what would
+  run, and mostly does not read the code; 21/12/2026: too long). In order:
+  - Claude's sentence, `said_why()`: the call's `description`, else the text before the call in the same message, read from the
+    transcript, else the last thing it said in the turn. None at all: the message says so and shows the command cut to `SUMMARY_MAX`.
+  - The kind of step, `doing()`: a command here or on another machine (`autoallow.elsewhere`), a piece of code, a file with its +/-.
+  - ⚠️ with what the command itself does, `risks()` (`RISKS` on the command or inline code and the tool name, `SENSITIVE` and
+    outside-the-repo for file edits). Without one, the reasons of `autoallow` are only named as what it could not rule out: they
+    may sit in code the command loads (a script that read one file was announced as "deletes · system / processes").
+  - Details button, `ar:<code>:code`: `answer` sends the command or the change as its own message (`asked_detail`) and exits 5
+    (`NOTHING_DECIDED`), so the bot shows the line and leaves the buttons.
+  In a phone turn `PHONE_NOTE` asks for that sentence with every step, and a request without one goes back to Claude once
+  (`send_back`, `SAY_WHY`, at most `SEND_BACK_MAX` a turn): a deny without interrupt, which the user does not see and the result
+  does not list. Tested 25/12/2026 with real `claude -p` turns (2.1.353, haiku): the call is not in the transcript yet when the hook
+  starts and is 0.3 s later (`WHY_WAIT_S` allows 3 s); a request sent back came again with its sentence 3 s later. `hook.log` keeps the
+  command itself: `PermissionRequest wait permission: …`, `PermissionRequest sent back for its reason: …`.
   The bot writes the answer with `reminder.py answer <code> --pick … | --text …`; the hook prints it:
   `PermissionRequest` → `decision.behavior` allow / deny (+ `message`: the user's text); Always allow → allow +
   `updatedPermissions` = the request's `permission_suggestions` that add allow rules or folders (`always_options`; `setMode`,

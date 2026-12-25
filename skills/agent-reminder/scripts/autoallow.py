@@ -26,7 +26,8 @@ WHERE = ("cannot tell where it writes", "không rõ ghi vào đâu")
 SENDS = ("sends out", "gửi ra ngoài")
 GIT = ("changes git", "thay đổi git")
 DATABASE = ("changes a database", "sửa DB")
-SYSTEM = ("system / processes", "hệ thống / tiến trình")
+SYSTEM = ("touches the system / processes", "đụng hệ thống / tiến trình")
+REMOTE = ("runs on another machine", "chạy trên máy khác")
 UNREAD = ("runs code it cannot read", "chạy mã không đọc được")
 
 
@@ -65,6 +66,15 @@ def remote_shells():
         return [[os.path.expanduser(x) for x in r] for r in found if isinstance(r, list) and r and all(isinstance(x, str) for x in r)]
     except (OSError, ValueError, AttributeError):
         return []
+
+
+def elsewhere(text):
+    """The command line starts ssh or a wrapper of remote_shells(): what the user reads must not say "on this computer". Stricter
+    than `stops`, which asks as soon as one is mentioned."""
+    shells = ("bash", "sh", "zsh")
+    names = ["ssh"] + [os.path.basename(next((x for x in r if x not in shells), "ssh")) for r in remote_shells()]
+    return bool(re.search(r"(?m)(?:^|[;&|(]|\b(?:sudo|exec|time|then|do|else)\s)\s*(?:\w+=\S*\s+)*(?:(?:ba|z)?sh\s+)?[\"']?(?:[^\s;&|]*/)?"
+                          r"(?:%s)[\"']?\s" % "|".join(map(re.escape, names)), text))
 
 
 def temp_dirs():
@@ -1065,12 +1075,13 @@ def reasons(tool, inp, cwd=None):
 # config.json "turn_approval": "once" (user 22/12/2026: "I only want to choose run or not; what I let run goes on by itself").
 # What cannot be undone or leaves this machine still asks. `reasons` asks about all it does not know; here the unknown
 # runs (tests, builds, scripts), so what is known to do harm is named.
-STOPS = (DELETE, OUTSIDE, SECRET, SENDS, DATABASE, SYSTEM)
+STOPS = (DELETE, OUTSIDE, SECRET, SENDS, DATABASE, SYSTEM, REMOTE)
 STOP_TEXT = (
     (GIT, re.compile(r"\bgit\s+(?:-\S+\s+(?:[^\s-]\S*\s+)?)*(?:(?:push|reset|clean|restore|rebase|merge|"
                      r"filter-\w+|update-ref|reflog|gc)(?![\w-])|config\b(?!\s+--(?:get|list))|checkout\b(?!\s+-b\b)|"
                      r"remote\s+(?:add|remove|rm|rename|set-))")),
-    (SENDS, re.compile(r"\b(ssh|scp|sftp|rsync|kubectl|terraform|helm|aws|gcloud|gsutil|firebase|vercel|netlify|heroku|twine)\s|"
+    (REMOTE, re.compile(r"\bssh\s")),
+    (SENDS, re.compile(r"\b(scp|sftp|rsync|kubectl|terraform|helm|aws|gcloud|gsutil|firebase|vercel|netlify|heroku|twine)\s|"
                        r"\bdocker\s+(push|login)\b|\bgh\s+\S+\s+(create|comment|edit|close|reopen|merge|delete|review|upload|run|enable|"
                        r"disable|fork|rename|archive)\b|\bgh\s+api\b.*\s(-X|-f|-F|--field|--raw-field|--input|--method)\b", re.S)),
     # answering its own request, or changing who is asked
@@ -1113,7 +1124,7 @@ def stops(tool, inp, cwd=None):
         out = [r for r in found if r in STOPS] + [r for r, p in STOP_TEXT if p.search(text)]
         if any(os.path.basename(r[0]) not in ("bash", "sh", "zsh") and os.path.basename(r[0]) in text or
                len(r) > 1 and os.sep in r[1] and r[1] in text for r in remote_shells()):
-            out.append(SENDS)     # another machine
+            out.append(REMOTE)
         return list(dict.fromkeys(out))
     except Exception:   # a bug here must ask, never allow
         return found

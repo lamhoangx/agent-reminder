@@ -1211,7 +1211,7 @@ def cmd_track(a):
         return phone_decides(ev, sid, d)
     if ev != "PermissionRequest" if PHONE_RUN else not attended():
         return
-    entry = remote = None
+    entry = remote = raw = None
     relay = None   # Stop: "used" when this reply used up the session-start list; UserPromptSubmit: "drop" / "tell"
     prompt = (d.get("prompt") or "") if ev == "UserPromptSubmit" else ""
     if ev == "UserPromptSubmit":
@@ -1258,7 +1258,8 @@ def cmd_track(a):
         if d.get("tool_name") == "AskUserQuestion" or not reachable():
             return
         inp = d.get("tool_input") or {}
-        entry = {"kind": "permission", "text": ("%s: %s" % (d.get("tool_name"), tool_brief(inp)))[:200]}
+        raw = ("%s: %s" % (d.get("tool_name"), tool_brief(inp)))[:200]   # for hook.log; the user gets words
+        entry = {"kind": "permission", "text": in_words(d.get("tool_name") or "?", inp, d.get("cwd"))[:200]}
         remote = {"tool": d.get("tool_name") or "?", "input": inp, "always": always_options(d.get("permission_suggestions"))}
         if PHONE_RUN:
             remote["phone"] = PHONE_RUN
@@ -1270,16 +1271,23 @@ def cmd_track(a):
                 remote["always"] = []   # run or not: nothing else to choose
             allows = phone_turn_allows(sid, entry["text"], remote)
             if allows == "stopped":
-                hook_log("track session=%s PermissionRequest after the turn stopped: %s" % (sid[:8], entry["text"][:80]))
+                hook_log("track session=%s PermissionRequest after the turn stopped: %s" % (sid[:8], raw[:80]))
                 print(json.dumps(PHONE_STOP))
                 return
             if allows and remote["reasons"] != [] and not hold_folder():
                 print(json.dumps(PHONE_STOP))
                 return
             if allows:
-                hook_log("track session=%s PermissionRequest allowed: %s" % (sid[:8], entry["text"][:80]))
+                hook_log("track session=%s PermissionRequest allowed: %s" % (sid[:8], raw[:80]))
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": ev, "decision": {"behavior": "allow"}}}))
                 return
+        remote["why"], said = said_why(d)
+        if PHONE_RUN and not remote["why"] and send_back(sid, remote):
+            hook_log("track session=%s PermissionRequest sent back for its reason: %s" % (sid[:8], raw[:80]))
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": ev, "decision": {"behavior": "deny", "message": SAY_WHY}}}))
+            return
+        remote["why"] = remote["why"] or said
+        entry["text"] = cut(remote["why"], 200) or entry["text"]
     elif ev == "Notification" and d.get("notification_type") in ("permission_prompt", "elicitation_dialog"):
         # A choice box also sends "Claude needs your permission to use AskUserQuestion" a few seconds after it
         # opens (seen 14/12/2026): keep the wait PreToolUse recorded, with its question and options.
@@ -1314,7 +1322,7 @@ def cmd_track(a):
             if old.get("code_id") and not about_old and not remote:   # still waiting, only the
                 entry["code_id"] = old["code_id"]                    # question changed: keep the code the user saw
             w["sessions"][sid] = entry
-            hook_log("track session=%s %s wait %s: %s" % (sid[:8], ev, entry["kind"], entry["text"][:80]))
+            hook_log("track session=%s %s wait %s: %s" % (sid[:8], ev, entry["kind"], (raw or entry["text"])[:80]))
         elif w["sessions"].pop(sid, None):
             hook_log("track session=%s %s clear" % (sid[:8], ev))
         phone = phone_notice(w, sid) if relay == "tell" or (ev == "PostToolUse" and not entry) else None
@@ -1927,10 +1935,13 @@ def tool_brief(inp):
     return json.dumps(inp, ensure_ascii=False)
 
 
-# A permission request on the phone is one line saying what it does; the command itself only when it is risky, and
-# collapsed (user 21/12/2026: a 25-line read-only script filled the whole message).
-SUMMARY_MAX = 100   # the line saying what a permission request does
-CHANGE_MAX = 2000   # a command or a change shown in a permission message, in characters (Telegram: 4096 in all)
+# A permission request on the phone says in words what it is for, what kind of step it is and why it asks. The command or
+# the change itself is one tap away, never in the message (user 25/12/2026: "I cannot tell what it asks for or what it runs, and
+# the code I mostly do not read"; 21/12/2026: a 25-line read-only script filled the whole message).
+SUMMARY_MAX = 100   # a command shown because Claude gave no words for it
+WHY_MAX = 300       # Claude's words for a request
+WHY_WAIT_S = 3      # how long said_why looks for the call in the transcript
+CHANGE_MAX = 3300   # a command or a change shown by the Details button, in characters (Telegram: 4096 with the rest)
 LONG_LINE = 160
 EDIT_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 # (en, vi, pattern on the command or inline code, pattern on the tool's name). Heredoc bodies and quoted text are
@@ -1951,7 +1962,7 @@ RISKS = (
      r"\bcurl\b.*(\s-X\s*(POST|PUT|PATCH|DELETE)\b|\s(-[dFT]|--data|--form|--json|--upload-file))|"
      r"requests\.(post|put|patch|delete)\b|\bsend(Message|Photo|Document)\b|\bsendmail\b|(^|[\s:])(send|notify)(\s|$)",
      r"send|post|reply|comment|email"),
-    ("system / processes", "hệ thống / tiến trình",
+    ("touches the system / processes", "đụng hệ thống / tiến trình",
      r"\bsudo\b|\bkill(all)?\b|\bpkill\b|\blaunchctl\s+(unload|load|bootout|bootstrap|remove|kickstart|stop|disable)\b|"
      r"\bshutdown\b|\breboot\b|\bchmod\s+-R\b|\bchown\b|\bcrontab\s+-r\b|\bsystemctl\s+(stop|disable|restart|mask)\b",
      None),
@@ -1976,33 +1987,35 @@ def risks(tool, inp, cwd=None):
     return [L(en, vi) for en, vi in out]
 
 
+def checker():
+    """autoallow.py, next to this file."""
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    try:
+        import autoallow
+        return autoallow
+    finally:
+        sys.path.pop(0)
+
+
 def auto_reasons(tool, inp, cwd=None):
     """Why a request of a phone turn must be asked; [] when it only reads or writes data (autoallow.py). None: config.json
     "auto_allow" is off, or the check itself is missing or broken, and everything is asked as before."""
     if load_config().get("auto_allow") is not True:
         return None
     try:
-        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-        import autoallow
-        return [L(en, vi) for en, vi in autoallow.reasons(tool, inp, cwd)]
+        return [L(en, vi) for en, vi in checker().reasons(tool, inp, cwd)]
     except Exception as x:
         hook_log("auto_allow failed: %r" % x)
         return None
-    finally:
-        sys.path.pop(0)
 
 
 def turn_stops(tool, inp, cwd=None):
     """Why a request asks even in a turn the user approved as a whole ("turn_approval": "once"); [] when it runs."""
     try:
-        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-        import autoallow
-        found = [L(en, vi) for en, vi in autoallow.stops(tool, inp, cwd)]
+        found = [L(en, vi) for en, vi in checker().stops(tool, inp, cwd)]
     except Exception as x:
         hook_log("turn_approval failed: %r" % x)
         return [L("the check failed", "không xét được")]
-    finally:
-        sys.path.pop(0)
     harmless = (L("overwrites the whole file", "ghi đè cả file"), L("outside the project", "ngoài dự án"))   # stops() judged these
     return list(dict.fromkeys(found + [x for x in risks(tool, inp, cwd) if x not in harmless]))
 
@@ -2023,41 +2036,126 @@ def edit_rows(old, new):
     return rows or ["- " + old, "+ " + new]
 
 
-def asked_for(tool, inp, cwd=None, reasons=None):
-    """Lines of a permission message: one saying what the request does, ⚠️ and why when it is risky, then collapsed the
-    command of a risky request or the change of a file edit (with only the path the user allowed one without seeing it,
-    17/12/2026). A Telegram blockquote cannot hold <pre>: the collapsed part is plain text. `reasons`: why auto_allow did
-    not let it run, shown when no better word (risks) is known."""
-    lines = lambda n: L("%d line%s" % (n, "" if n == 1 else "s"), "%d dòng" % n)
+def change_rows(tool, inp):
+    """What a file edit changes, as diff lines."""
+    if tool in ("Edit", "MultiEdit"):
+        rows = []
+        for x in inp.get("edits") or [inp]:
+            rows += (["…"] if rows else []) + edit_rows(str(x.get("old_string") or ""), str(x.get("new_string") or ""))
+        return rows
+    return ["+ " + x for x in str(inp.get("content" if tool == "Write" else "new_source") or "").splitlines()]
+
+
+def doing(tool, inp, cwd=None):
+    """The kind of step, in everyday words. A tool's own name (mcp__plugin_context-mode_context-mode__ctx_execute) says nothing."""
     if tool in EDIT_TOOLS:
-        path = str(inp.get("file_path") or inp.get("notebook_path") or "")
-        bits = ["<code>%s</code>" % tg(path[len(cwd) + 1:] if cwd and path.startswith(cwd + os.sep) else path)]
-        if tool in ("Edit", "MultiEdit"):
-            rows = []
-            for x in inp.get("edits") or [inp]:
-                rows += (["…"] if rows else []) + edit_rows(str(x.get("old_string") or ""), str(x.get("new_string") or ""))
-            bits.append("+%d -%d" % (sum(r.startswith("+ ") for r in rows), sum(r.startswith("- ") for r in rows)))
-            bits += [L("every match", "mọi chỗ khớp")] if inp.get("replace_all") else []
-        else:
-            rows = ["+ " + x for x in str(inp.get("content" if tool == "Write" else "new_source") or "").splitlines()]
-            bits += [L("new file", "file mới")] if tool == "Write" and not os.path.exists(path) else []
-            bits += [str(inp.get("edit_mode") or "replace")] if tool == "NotebookEdit" else []
-            bits.append(lines(len(rows)))
-        summary, detail = "• " + " · ".join(bits), "\n".join(rows)
-    else:
-        said = inp.get("description")
-        summary = "• " + (tg(cut(said, SUMMARY_MAX)) if said else "<code>%s</code>" % tg(cut(tool_brief(inp), SUMMARY_MAX)))
-        detail = None
-    out, why = [summary], risks(tool, inp, cwd) or [cut(x, 80) for x in (reasons or [])[:3]]
-    if why:
-        out.append("⚠️ <b>%s</b>" % tg(" · ".join(why)))
-        detail = tool_brief(inp) if detail is None else detail
-    if detail:
-        body = detail
-        while len(tg(body)) > CHANGE_MAX:
-            body = body[:int(len(body) * 0.95)]
-        more = L("\n… %d more characters", "\n… còn %d ký tự") % (len(detail) - len(body)) if len(body) < len(detail) else ""
-        out.append("<blockquote expandable>%s</blockquote>" % tg(body + more))
+        path, rows = str(inp.get("file_path") or inp.get("notebook_path") or ""), change_rows(tool, inp)
+        verb = L("Changes", "Sửa") if tool != "Write" else L("Overwrites", "Ghi đè") if os.path.exists(path) else L("Creates", "Tạo file")
+        size = L("%d line%s", "%d dòng%s") % (len(rows), L("" if len(rows) == 1 else "s", "")) if tool in ("Write", "NotebookEdit") else \
+            "+%d -%d" % (sum(r.startswith("+ ") for r in rows), sum(r.startswith("- ") for r in rows))
+        home = os.path.expanduser("~") + os.sep
+        path = path[len(cwd) + 1:] if cwd and path.startswith(cwd + os.sep) else path.replace(home, "~/", 1)
+        return "%s %s (%s%s)" % (verb, path, size,
+                                 L(", every match", ", mọi chỗ khớp") if inp.get("replace_all") else "")
+    if tool == "Bash" or inp.get("code") and inp.get("language") == "shell":
+        far = False
+        with contextlib.suppress(Exception):
+            far = checker().elsewhere(str(inp.get("command") or inp.get("code") or ""))
+        return L("Runs a command ", "Chạy lệnh ") + (L(*FAR) if far else L("on this computer", "trên máy này"))
+    if inp.get("code") and inp.get("language"):
+        return L("Runs a piece of %s code", "Chạy một đoạn code %s") % str(inp["language"]).capitalize()
+    m = re.fullmatch(r"mcp__(?:claude_ai_|plugin_)?(.+?)__(.+)", tool)
+    return L("Uses %s", "Dùng %s") % (": ".join(x.replace("_", " ").strip() for x in m.groups()) if m else tool)
+
+
+def in_words(tool, inp, cwd=None):
+    """One request in a list: its own description, else the kind of step."""
+    return str(inp.get("description") or "") or doing(tool, inp, cwd)
+
+
+FAR = ("on another machine", "trên máy khác")   # how autoallow's REMOTE ends
+# Reasons that say the check could not tell, not what the request does.
+UNSURE = re.compile(r"not on the safe list|runs code it cannot|cannot tell where|the check failed|"
+                    r"chưa có trong danh sách|chạy mã không đọc|không rõ ghi|không xét được")
+
+
+def asked_for(tool, inp, cwd=None, reasons=None, why=None):
+    """Lines of a permission message: Claude's words for what it is for (`why`, said_why), the kind of step, and why it asks:
+    ⚠️ for what the command itself shows (risks), else what the check (`reasons`) could not rule out, which may sit in code the
+    command only loads: AR351 read one file and was announced as "deletes · system / processes" (25/12/2026)."""
+    out = ["<b>%s</b>" % tg(cut(why, WHY_MAX))] if why else \
+        [L("<i>Claude did not say what this is for.</i>", "<i>Claude không nói để làm gì.</i>")] + \
+        ([] if tool in EDIT_TOOLS else ["<code>%s</code>" % tg(cut(tool_brief(inp), SUMMARY_MAX))])
+    step, own = doing(tool, inp, cwd), risks(tool, inp, cwd)
+    out.append("• " + tg(step))
+    may = [cut(x, 80) for x in reasons or [] if not UNSURE.match(x) and not (x.endswith(L(*FAR)) and step.endswith(L(*FAR)))][:3]
+    if own:
+        out.append("⚠️ <b>%s</b>" % tg((L("This step: ", "Bước này có: ") if tool not in EDIT_TOOLS else "") + " · ".join(own)))
+    elif reasons and tool not in EDIT_TOOLS:
+        out.append(L("• Asks because it could not be checked that this only reads", "• Phải hỏi vì máy chưa chắc bước này chỉ đọc")
+                   + (L(": it may be one that %s", ": có thể %s") % tg(", ".join(may)) if may else ""))
+    return out
+
+
+def asked_detail(tool, inp, reasons=None):
+    """The command or the change of a request, for its Details button."""
+    text = "\n".join(change_rows(tool, inp)) if tool in EDIT_TOOLS else tool_brief(inp)
+    body = text
+    while len(tg(body)) > CHANGE_MAX:
+        body = body[:int(len(body) * 0.95)]
+    more = L("\n… %d more characters", "\n… còn %d ký tự") % (len(text) - len(body)) if len(body) < len(text) else ""
+    path = inp.get("file_path") or inp.get("notebook_path")
+    return "\n".join(([L("• Check: %s", "• Máy xét: %s") % tg("; ".join(cut(x, 80) for x in reasons[:5]))] if reasons else []) +
+                     (["<code>%s</code>" % tg(path)] if path else []) + ["<pre>%s</pre>" % tg(body + more)])
+
+
+def said_why(d):
+    """(Claude's words for this request, the last thing it said in this turn). The first is the call's own `description`, else the
+    text before it in the same message. Claude Code adds that message to the transcript just after this hook starts (within
+    0.3 s: 2.1.353, 25/12/2026), so this looks until the call itself is there: the one with no result yet."""
+    tool, inp = d.get("tool_name"), d.get("tool_input") or {}
+    words = lambda s: " ".join(re.sub(r"`|\*\*|(?m:^#{1,6} )", "", str(s)).split())
+    if inp.get("description") or not d.get("transcript_path"):
+        return words(inp.get("description") or ""), ""
+    end = time.monotonic() + WHY_WAIT_S
+    while True:
+        blocks, done, late = [], set(), time.monotonic() > end
+        for r in transcript_tail(d.get("transcript_path")):
+            m = r.get("message") if isinstance(r.get("message"), dict) else {}
+            content = m.get("content")
+            content = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
+            if r.get("type") == "user" and any(b.get("type") == "text" for b in content):
+                blocks = []   # a new prompt: a new turn
+            for b in content:
+                if b.get("type") == "tool_result":
+                    done.add(b.get("tool_use_id"))
+                elif r.get("type") == "assistant" and not r.get("isSidechain"):
+                    blocks.append((m.get("id"), b))
+        calls = [i for i, (_, b) in enumerate(blocks) if b.get("type") == "tool_use" and b.get("name") == tool
+                 and b.get("id") not in done and (late or b.get("input") == inp)]
+        if calls or late:
+            at = calls[-1] if calls else len(blocks)
+            said = [(k, str(b["text"]).strip()) for k, b in blocks[:at] if b.get("type") == "text" and str(b.get("text") or "").strip()]
+            here = [x for k, x in said if calls and k == blocks[at][0]]
+            # a long text ends with what comes next
+            last = lambda xs: words(re.split(r"\n\s*\n", xs[-1])[-1]) if xs else ""
+            return last(here), last([x for _, x in said])
+        time.sleep(0.2)
+
+
+def transcript_tail(path, size=600_000):
+    """The last entries of a transcript (a long conversation is many MB)."""
+    out = []
+    with contextlib.suppress(OSError, TypeError):
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            start = max(0, f.tell() - size)
+            f.seek(start)
+            for ln in f.read().decode("utf-8", "ignore").split("\n")[1 if start else 0:]:
+                with contextlib.suppress(ValueError):
+                    r = json.loads(ln)
+                    if isinstance(r, dict):
+                        out.append(r)
     return out
 
 
@@ -2101,8 +2199,8 @@ def remote_messages(e):
                          {"text": L("⛔ No", "⛔ Không"), "callback_data": "ar:%s:no" % c}]])]
     if e["kind"] == "permission":
         # No line for ✅✅: its label says it (user 21/12/2026: too long). The ♾ line stays: it names the rule.
-        text = "\n".join([head(c, "🔐") + L(" · wants to use <b>%s</b>", " · xin dùng <b>%s</b>") % tg(r["tool"])] +
-                         asked_for(r["tool"], r["input"], e.get("cwd"), r.get("reasons")) +
+        text = "\n".join([head(c, "🔐") + ("" if r.get("parent") else L(" · asks permission", " · xin quyền")), ""] +
+                         asked_for(r["tool"], r["input"], e.get("cwd"), r.get("reasons"), r.get("why")) +
                          ([L("• ♾ Always allow also allows from now on: %s", "• ♾ Luôn cho phép: từ giờ cho luôn %s")
                            % tg(always_words(r["always"]))] if r.get("always") else []) +
                          ([L("• Run approves this whole piece of work; deleting, pushing and sending still ask.",
@@ -2116,6 +2214,7 @@ def remote_messages(e):
             buttons.append([{"text": L("✅✅ Allow all, this turn", "✅✅ Cho phép hết lượt này"), "callback_data": "ar:%s:all" % c}])
         if r.get("always"):
             buttons.append([{"text": L("♾ Always allow", "♾ Luôn cho phép"), "callback_data": "ar:%s:always" % c}])
+        buttons.append([{"text": L("📄 Details", "📄 Xem chi tiết"), "callback_data": "ar:%s:code" % c}])
         return [(text, buttons)]
     qs, out = r["input"]["questions"], []
     for i, q in enumerate(qs):
@@ -2197,13 +2296,18 @@ def ask_remote(sid, entry):
         print(json.dumps(decision, ensure_ascii=False))
 
 
+NOTHING_DECIDED = 5   # exit status of `answer` for the Details button: the bot shows the line and leaves the buttons
+
+
 def cmd_answer(a):
     """The user's answer to an away-mode ask; the Telegram bot runs it for a button or a reply.
-    Exit 3: this code takes no answer (already answered, timed out, closed, or not an away-mode ask)."""
+    Exit 3: this code takes no answer (already answered, timed out, closed, or not an away-mode ask). Exit 5: details sent, nothing
+    answered yet."""
     m = TARGET.fullmatch(a.target.strip()) or die("invalid code %r: AR12, or AR12.2 for question 2" % a.target)
     n, qi = int(m.group(1)), int(m.group(2) or 1) - 1
     text = (a.text or "").strip()
     pick, _, revision = (a.pick or "").partition("v")
+    shown = None
     if pick in TASK_PICKS or re.fullmatch(r"read[0-9a-f]{16}", pick):   # a button of a due task's message
         t = open_task(n)
         if t.get("phone_run", {}).get("pid") and alive(t["phone_run"]["pid"]):
@@ -2245,6 +2349,9 @@ def cmd_answer(a):
                 w["runs"][r["phone"]]["allow_all"] = True   # read by phone_turn_allows at the turn's next requests
                 r["answer"] = {"behavior": "allow"}
                 said = L("allowed, and everything else in this turn", "đã cho phép, các lệnh còn lại của lượt này chạy luôn")
+            elif a.pick == "code":   # decides nothing: exit 5 makes the bot keep the buttons
+                shown = channel(e.get("cwd")), "📄 <b>%s</b> · %s\n%s" % (
+                    code(n), tg(cut(e["text"], 120)), asked_detail(r["tool"], r["input"], r.get("reasons")))
             elif a.pick == "always" and r.get("always"):
                 r["answer"] = {"behavior": "allow", "updatedPermissions": r["always"]}
                 said = L("allowed, and from now on: ", "đã cho phép, và từ giờ cho luôn: ") + always_words(r["always"])
@@ -2268,7 +2375,12 @@ def cmd_answer(a):
             r.setdefault("answers", {})[str(qi)] = said
             left = sum(str(i) not in r["answers"] for i in range(len(qs)))
             said += L(" · %d more question(s) to answer", " · còn %d câu nữa") % left if left else ""
-        hook_log("answer %s session=%s: %s" % (a.target.upper(), sid[:8], said[:80]))
+        if not shown:
+            hook_log("answer %s session=%s: %s" % (a.target.upper(), sid[:8], said[:80]))
+    if shown:   # sent outside the lock
+        ok, out = send(shown[0] + ["--html", shown[1]])
+        die(L("Sent below. Then tap Allow or Deny above.", "Đã gửi bên dưới. Xem xong bấm Cho phép / Từ chối ở tin trên.") if ok else
+            L("could not send it: ", "chưa gửi được: ") + out[-120:], status=NOTHING_DECIDED)
     print("%s (%s): %s" % (a.target.strip().upper().lstrip("#"), conv_name(e), said))
 
 
@@ -2327,7 +2439,10 @@ PHONE_NOTE = (
     "characters in all. No tables, no nested lists, no headings, no code block unless they must copy something; leave "
     "out file names, function names and the steps you took unless they asked. To ask them something, end the reply "
     "with one question, on its own line: the answer comes as their "
-    "next message. Permission requests reach their phone with Allow / Deny buttons. Finish the work inside this turn: the "
+    "next message. Permission requests reach their phone with Allow / Deny buttons. They decide from one sentence and do not "
+    "read code, so give it with every step that runs a command or code or changes a file: in {lang}, in everyday words, what the "
+    "step is for, and what it changes, deletes or sends and where, or that it only reads. For Bash that sentence is the "
+    "`description`; before any other tool write it as plain text in the same message. Finish the work inside this turn: the "
     "process ends with the reply, so nothing may be left running in the background. Write the reply in {lang}.")
 TASK_NOTE = (
     " {code} is a follow-up task (details in the message). If the user wants it run: `/usr/bin/python3 {script} claim "
@@ -2812,6 +2927,28 @@ def hold_folder():
         time.sleep(AWAY_POLL_S)
 
 
+SEND_BACK_MAX = 3   # requests of one turn sent back for their reason
+SAY_WHY = (
+    "This was not refused and the user has not seen it. They decide on their phone from one sentence and do not read code, "
+    "and this request came without one. Write that sentence now as plain text, in the language of your reply: what this step is for, and "
+    "what it changes, deletes or sends and where, or that it only reads. Then make the same call again in the same message.")
+
+
+def send_back(sid, request):
+    """Takes back the ask phone_turn_allows just registered, when it has no words for the user. Once for each call: a second time it
+    is asked as it is."""
+    op = operation(request["tool"], request["input"])
+    with wait_store(write=True) as w:
+        run = (w.get("runs") or {}).get(PHONE_RUN) or {}
+        back = run.setdefault("sent_back", [])
+        if op in back or len(back) >= SEND_BACK_MAX:
+            return False
+        back.append(op)
+        run["asks"].pop()
+        w["sessions"].pop(sid, None)
+    return True
+
+
 GO_ON_MAX = 3   # questions at the end of a reply answered by "go on" in one turn
 GO_ON = (
     "The user is not there. This is their standing setting, not an answer to your question: work they approved runs to the "
@@ -2886,10 +3023,10 @@ def phone_message(n, e, body, denied=(), ok=True, tab=None, unasked=(), task=Non
                                               if len(body) > PHONE_REPLY_MAX else "")]
     if unasked:
         out += ["", L("✅✅ Ran without asking (%d): ", "✅✅ Đã chạy không hỏi (%d): ") % len(unasked)
-                + "; ".join("<code>%s</code>" % tg(x) for x in unasked[:4]) + ("; …" if len(unasked) > 4 else "")]
+                + "; ".join(tg(x) for x in unasked[:4]) + ("; …" if len(unasked) > 4 else "")]
     if chosen:
         out += ["", L("🤖 Decided by itself (%d):", "🤖 Tự quyết theo khuyến nghị (%d):") % len(chosen)] + ["• " + tg(x) for x in chosen[:4]]
-    out += [L("⛔ Not allowed: <code>%s</code>", "⛔ Không được phép: <code>%s</code>") % tg(("%s: %s" % (d.get("tool_name"), tool_brief(d.get("tool_input") or {})))[:150])
+    out += [L("⛔ Not allowed: %s", "⛔ Không được phép: %s") % tg(cut(in_words(d.get("tool_name") or "?", d.get("tool_input") or {}), 150))
             for d in denied[:3]]
     if whole:   # the chain ends here: its other results in the same message
         out += ["", L("🏁 The whole chain is closed (%d tasks):", "🏁 Cả chuỗi %d việc đã xong:") % (len(whole) + 1)] + \
@@ -3131,6 +3268,7 @@ def cmd_carry(a):
     with wait_store(write=True) as w:
         run = (w["runs"].pop(key, None) or {}) if key else {}
         unasked, chosen = run.get("allowed"), run.get("chosen")
+        denied = [x for x in denied if operation(x.get("tool_name"), x.get("tool_input") or {}) not in run.get("sent_back", [])]
         if run.get("stopped") and not ok and not paused:   # ended by ask_remote: say why, not claude's "error_during_execution"
             body = L("⏹ Stopped at %s: that request got no answer, so the turn ended there.",
                      "⏹ Dừng ở %s: yêu cầu đó không được trả lời nên lượt này kết thúc.") % run["stopped"]
@@ -3430,7 +3568,7 @@ def main(argv=None):
     s = sub.add_parser("answer", help="answer an away-mode ask (run by the Telegram bot)")
     s.add_argument("target", help="AR12, or AR12.2 for question 2")
     g = s.add_mutually_exclusive_group(required=True)
-    g.add_argument("--pick", help="allow | all (a turn from the phone) | always | deny | option number | yes | no; "
+    g.add_argument("--pick", help="allow | all (a turn from the phone) | always | deny | code (sends the details) | option number | yes | no; "
                                   "a due task: run | drop | z1h | z3h | zmai (snooze 1 h / 3 h / tomorrow 9h)")
     g.add_argument("--text", help="a typed answer (permission: deny and pass the words on)")
     s.set_defaults(fn=cmd_answer)

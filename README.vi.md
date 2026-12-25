@@ -142,7 +142,7 @@ Reply một tin có mã AR, hoặc tự gõ mã (`AR7 push đi`). Không cần b
 2. Kết quả gửi về dưới đúng mã đó. Reply tin kết quả để làm tiếp.
 3. Conversation không mở lại được, hoặc việc hẹn không có conversation, thì mở conversation mới trong cùng thư mục.
 
-- **Hỏi quyền gửi về điện thoại** gọn một dòng: làm gì. Lệnh nguy hiểm (xoá, push, gửi tin, huỷ thay đổi, sudo / kill) có ⚠️ và lệnh đầy đủ, thu gọn; sửa file có nội dung sửa, thu gọn. Các lượt này luôn chạy ở chế độ quyền `default`, kể cả khi tab đang bỏ qua hỏi quyền.
+- **Hỏi quyền gửi về điện thoại bằng lời, không kèm code:** câu của Claude nói bước này để làm gì và thay đổi gì; loại việc (chạy lệnh, sửa file, chạy trên máy khác); và ⚠️ khi nó xoá, push, gửi ra ngoài, huỷ thay đổi hay dừng tiến trình. Nút **Xem chi tiết** gửi lệnh hoặc nội dung sửa thành một tin riêng, chưa quyết gì cả. Yêu cầu nào Claude chưa giải thích thì bị trả lại để viết câu đó, rồi mới tới bạn. Các lượt này luôn chạy ở chế độ quyền `default`, kể cả khi tab đang bỏ qua hỏi quyền.
 - **Hỏi quyền không được trả lời thì lượt dừng**: sau 4 giờ, hoặc khi bạn thôi nhắc mã đó. Claude không thử cách khác dưới mã mới; tin kết quả nói nó dừng ở đâu.
 - **Bớt hỏi quyền:** đặt `"auto_allow": true` trong `config.json` thì lượt chạy kiểu này không hỏi những việc chỉ đọc hoặc ghi dữ liệu: lệnh đọc, tải về thư mục tạm, file mới và ghi chú trong dự án, `ssh máy` kèm lệnh đọc, script Python chỉ làm từng ấy. Xoá, di chuyển, sửa code hay cấu hình, thay đổi git, gửi tin, push, đụng khoá bí mật và mọi thứ nó không nhận ra thì vẫn hỏi, lý do ghi sau ⚠️. Lệnh gọi script nào thì nó mở script đó ra xét. Đây là lớp chống nhầm, không phải sandbox.
   - Có lệnh bọc `ssh` riêng: `"remote_shells": [["~/bin/box", "sh"]]` để `box sh '<lệnh>'` được xét như `ssh máy '<lệnh>'`.
@@ -174,7 +174,7 @@ Khi bật, mọi conversation Claude Code trên máy này gửi câu hỏi lên 
 
 | Câu hỏi | Trên điện thoại |
 |---|---|
-| Hỏi quyền | **Allow** / **Deny**, thêm **Always allow** khi Claude Code có gợi ý "đừng hỏi lại". Reply bằng chữ là từ chối và chuyển lời bạn cho Claude. |
+| Hỏi quyền | nói bằng lời bước này để làm gì, kèm nút **Cho phép** / **Từ chối** và **Xem chi tiết** (lệnh hoặc nội dung sửa), thêm **Luôn cho phép** khi Claude Code có gợi ý "đừng hỏi lại". Reply bằng chữ là từ chối và chuyển lời bạn cho Claude. |
 | Hộp `AskUserQuestion` | mỗi lựa chọn một nút, hoặc reply bằng chữ hay số thứ tự (`1,3`) |
 | Câu trả lời kết thúc bằng câu hỏi | **Yes** / **No**, hoặc reply bằng lời của bạn |
 
@@ -189,12 +189,12 @@ Khi bật, mọi conversation Claude Code trên máy này gửi câu hỏi lên 
 - **Nút bấm (chế độ vắng mặt, duyệt việc tới hạn):** script nhận thêm `--buttons '<JSON inline_keyboard>'`, `callback_data` dạng `ar:<mã>:<lựa chọn>`. Script không hiện được nút thì phải thoát khác 0; khi đó terminal hỏi ngay.
 - **Bot của bạn**, sau khi kiểm người bấm hay reply đúng là bạn, chạy:
   ```bash
-  reminder.py answer AR12 --pick allow            # allow | always | deny | yes | no | số thứ tự
+  reminder.py answer AR12 --pick allow            # allow | always | deny | code | yes | no | số thứ tự
   reminder.py answer AR7 --pick run               # việc tới hạn: run | drop | z1h | z3h | zmai (hoãn 1 giờ / 3 giờ / mai 9h)
   reminder.py answer AR12.2 --text "lời của bạn"  # reply: mã AR đầu tiên trong tin là đích
   reminder.py done AR7 --result "…"               # cho /done_AR7
   ```
-  Thoát 3: mã đó không còn nhận câu trả lời, coi reply là tin thường. Đường dẫn `reminder.py` ở khoá `script` trong `~/.claude-agent-reminder/config.json`.
+  Thoát 3: mã đó không còn nhận câu trả lời, coi reply là tin thường. Thoát 5 (`code`, nút Xem chi tiết): lệnh hoặc nội dung sửa đã gửi thành tin riêng và chưa quyết gì, nên giữ nguyên các nút. Đường dẫn `reminder.py` ở khoá `script` trong `~/.claude-agent-reminder/config.json`.
 - **Theo từng repo:** `~/.claude-agent-reminder/routes.json` gửi nhắc của một repo sang kênh riêng; có `"phone": true` thì bot riêng của repo nhận mọi tin của repo đó, kể cả nút bấm ([operations.md](skills/agent-reminder/references/operations.md) mục 7).
 
 </details>
@@ -238,7 +238,7 @@ Nếu thiếu bằng chứng, việc vẫn mở. Nút **Chạy** mở Claude the
 ## Riêng tư
 
 - Mọi thứ nằm trong `~/.claude-agent-reminder/` trên máy bạn.
-- Chỉ tin nhắc rời máy, và chỉ khi bạn cài kênh gửi. Tin gồm tên conversation, tên repo, nội dung câu hỏi; ở chế độ vắng mặt có thêm lệnh hay đường dẫn file của mỗi lần hỏi quyền.
+- Chỉ tin nhắc rời máy, và chỉ khi bạn cài kênh gửi. Tin gồm tên conversation, tên repo, nội dung câu hỏi; ở chế độ vắng mặt và trong lượt chạy từ điện thoại có thêm câu nói mỗi lần hỏi quyền là để làm gì, và chính lệnh hay nội dung sửa khi bạn bấm **Xem chi tiết** (100 ký tự đầu của lệnh nếu Claude không giải thích).
 - Skill dặn agent không bao giờ ghi bí mật vào việc chờ.
 
 <details>

@@ -969,7 +969,7 @@ class Away(HookCase):
         p = self.permission()
         (argv,) = self.wait_sent(1)
         self.assertEqual(argv[0], "--html")
-        self.assertIn("git push origin main", argv[1])
+        self.assertIn("<b>Push the branch</b>", argv[1])
         self.assertIn("AR1", argv[1])
         self.assertEqual([b["callback_data"] for b in json.loads(argv[3])[0]], ["ar:AR1:allow", "ar:AR1:deny"])
         self.assertIn("AR1 (Conversation aaaa1111): allowed", self.run_r("answer", "AR1", "--pick", "allow").stdout)
@@ -997,7 +997,7 @@ class Away(HookCase):
         self.run_r("away", "on")
         p = self.permission()
         (argv,) = self.wait_sent(1)
-        self.assertEqual(len(json.loads(argv[3])), 1)
+        self.assertEqual([[b["text"] for b in row] for row in json.loads(argv[3])], [["✅ Allow", "⛔ Deny"], ["📄 Details"]])
         self.assertNotIn("Always", argv[1])
         self.assertIn("allow or deny", self.run_r("answer", "AR1", "--pick", "always", status=2).stderr)
         self.run_r("answer", "AR1", "--pick", "deny")
@@ -1114,7 +1114,7 @@ if "--session-id" in argv:
     sid = argv[argv.index("--session-id") + 1]
     os.makedirs(home + "/projects/p", exist_ok=True)
     open(home + "/projects/p/%s.jsonl" % sid, "w").write(json.dumps({"type": "user", "cwd": os.getcwd()}) + "\\n")
-print(json.dumps({"type": "result", "is_error": False, "result": reply, "permission_denials": []}))
+print(json.dumps({"type": "result", "is_error": False, "result": reply, "permission_denials": json.loads(os.environ.get("FAKE_DENIED", "[]"))}))
 '''
 
 
@@ -1381,7 +1381,7 @@ class Phone(HookCase):
         self.assertEqual(self.finish(second)["hookSpecificOutput"]["decision"], allow)
         self.assertEqual(self.finish(self.permission())["hookSpecificOutput"]["decision"], allow)
         self.assertEqual(len(self.wait_sent(1)), 1)                          # no message for the last two
-        self.assertEqual(self.waiting()["runs"]["aaaa1111"]["allowed"], ["Write: /x/a.txt", "Bash: git push origin main"])
+        self.assertEqual(self.waiting()["runs"]["aaaa1111"]["allowed"], ["Creates /x/a.txt (1 line)", "Push the branch"])
 
     def test_allow_all_is_only_for_a_phone_turn(self):
         self.run_r("away", "on")
@@ -1399,11 +1399,11 @@ class Phone(HookCase):
         ask = lambda command: self.start("PermissionRequest", tool_name="Bash", tool_input={"command": command, "description": "Do it"})
         self.assertEqual(self.finish(ask("curl -s https://x/a.json | head -c 100"))["hookSpecificOutput"]["decision"], {"behavior": "allow"})
         self.assertNotIn("allowed", self.waiting()["runs"]["aaaa1111"])
-        for n, (command, why) in enumerate((("rm x", "deletes"), ("frobnicate x", "not on the safe list: frobnicate")), 1):
+        for n, (command, why) in enumerate((("rm x", "⚠️ <b>This step: deletes</b>"), ("frobnicate x", "could not be checked that this only reads\n")), 1):
             p = ask(command)
             msg = self.wait_sent(n)[n - 1]                                    # the first message is about rm: the read sent none
-            self.assertIn("⚠️ <b>%s</b>" % why, msg[1])
-            self.assertIn(command, msg[1])
+            self.assertIn(why, msg[1])
+            self.assertNotIn(command, msg[1])                                 # words, no code
             self.run_r("answer", re.search(r"ar:(AR\d+):allow", msg[3]).group(1), "--pick", "allow")
             self.finish(p)
 
@@ -1417,7 +1417,7 @@ class Phone(HookCase):
         (self.home / "waiting.json").write_text(json.dumps(state))
 
     def ask_bash(self, command):
-        return self.start("PermissionRequest", tool_name="Bash", tool_input={"command": command})
+        return self.start("PermissionRequest", tool_name="Bash", tool_input={"command": command, "description": "Do it"})
 
     def test_an_approved_turn_asks_only_what_cannot_be_undone(self):
         self.once(code=7)
@@ -1507,33 +1507,132 @@ class Phone(HookCase):
                      os.path.expanduser("~/no-repo/a.py"), str(self.folder / ".env")):
             self.assertTrue(edit(path), path)
 
-    def test_permission_message_shows_the_change(self):
+    def test_permission_message_is_words_not_code(self):
+        """User 25/12/2026: "I cannot tell what it asks for or what it runs, and the code I mostly do not read"."""
         rem = load("reminder")
-        shown = lambda tool, **inp: "\n".join(rem.asked_for(tool, inp, "/repo"))
-        self.assertEqual(shown("Edit", file_path="/repo/a.py", old_string="def f():\n    x = 1\n    return x", new_string="def f():\n    x = a<b\n    return x"),
-                         '• <code>a.py</code> · +1 -1\n<blockquote expandable>  def f():\n-     x = 1\n+     x = a&lt;b\n      return x</blockquote>')
+        shown = lambda tool, inp, **more: "\n".join(rem.asked_for(tool, inp, "/repo", **more))
+        execute = "mcp__plugin_context-mode_context-mode__ctx_execute"
+        # AR351: read one file; what it loads could delete, and that was announced as what it does
+        self.assertEqual(shown(execute, {"language": "python", "code": "from jobs import x"}, why="Counts the comments. Only reads.",
+                               reasons=["cannot tell where it writes", "deletes", "touches the system / processes"]),
+                         "<b>Counts the comments. Only reads.</b>\n• Runs a piece of Python code\n"
+                         "• Asks because it could not be checked that this only reads: it may be one that deletes, touches the system / processes")
+        self.assertEqual(shown("Bash", {"command": "git push --force"}, why="Push the fix"),
+                         "<b>Push the fix</b>\n• Runs a command on this computer\n⚠️ <b>This step: discards changes · pushes / publishes</b>")
+        self.assertEqual(shown("Bash", {"command": "npm test"}),               # no words at all: then the command
+                         "<i>Claude did not say what this is for.</i>\n<code>npm test</code>\n• Runs a command on this computer")
+        self.assertIn("• Uses Figma: create new file", shown("mcp__claude_ai_Figma__create_new_file", {}, why="x"))
+        self.assertEqual(shown("Edit", {"file_path": "/repo/a.py", "old_string": "a\nb", "new_string": "a\nc"}, why="Fix b"),
+                         "<b>Fix b</b>\n• Changes a.py (+1 -1)")
+        self.assertIn("• Creates none.txt (2 lines)", shown("Write", {"file_path": "/repo/none.txt", "content": "one\ntwo"}))
+        self.assertIn("• Overwrites ", shown("Write", {"file_path": __file__, "content": "x"}))
+        self.assertIn("⚠️ <b>overwrites the whole file · outside the project</b>", shown("Write", {"file_path": __file__, "content": "x"}))
+        self.assertIn("sensitive file", shown("Edit", {"file_path": "/repo/.env", "old_string": "a", "new_string": "b"}))
+        self.assertIn("• Changes ~/x/a.md (+1 -1, every match)", shown("Edit", {
+            "file_path": os.path.expanduser("~/x/a.md"), "old_string": "a", "new_string": "b", "replace_all": True}))
+
+    def test_a_command_for_another_machine_says_so(self):
+        rem = load("reminder")
+        (self.home / "config.json").write_text(json.dumps({"remote_shells": [["~/x/bin/box", "sh"], ["bash", "~/y/far.sh"]]}))
+        with mock.patch.dict(os.environ, {"AGENT_REMINDER_HOME": str(self.home)}):
+            for command in ("ssh nas 'uptime'", "cd a && /usr/bin/ssh nas ls", "~/x/bin/box sh 'crontab -l'", "bash y/far.sh 'tail log'",
+                            "X=1 ssh nas ls", "for i in 1; do box sh 'ls'; done", "ls\nssh nas ls"):
+                self.assertEqual(rem.doing("Bash", {"command": command}), "Runs a command on another machine", command)
+            for command in ("ls ~/.ssh ", "git commit -m 'fix ssh login'", "cat notes/box.md", "cat y/far.sh", "npm test"):
+                self.assertEqual(rem.doing("Bash", {"command": command}), "Runs a command on this computer", command)
+            out = rem.asked_for("Bash", {"command": "ssh nas ./x.py"}, "/repo", ["runs on another machine"], "Reads the log")
+        self.assertEqual(out[1:], ["• Runs a command on another machine",      # said once
+                                   "• Asks because it could not be checked that this only reads"])
+
+    def test_details_show_the_command_or_the_change(self):
+        rem = load("reminder")
+        self.assertEqual(rem.asked_detail("Edit", {"file_path": "/repo/a.py", "old_string": "def f():\n    x = 1\n    return x",
+                                                   "new_string": "def f():\n    x = a<b\n    return x"}),
+                         "<code>/repo/a.py</code>\n<pre>  def f():\n-     x = 1\n+     x = a&lt;b\n      return x</pre>")
         prose = "word " * 100
-        out = shown("Edit", file_path="/repo/a.md", old_string=prose + "end.", new_string=prose + "end. Added.", replace_all=True)
-        self.assertIn("every match", out)
+        out = rem.asked_detail("Edit", {"file_path": "/repo/a.md", "old_string": prose + "end.", "new_string": prose + "end. Added."})
         self.assertIn("end. Added.", out)
         self.assertLess(len(out), 300)                                       # cut to the place that changed
-        self.assertIn("new file · 2 lines", shown("Write", file_path="/repo/none.txt", content="one\ntwo"))
-        self.assertIn("+ one\n+ two", shown("Write", file_path="/repo/none.txt", content="one\ntwo"))
-        self.assertIn("⚠️ <b>overwrites the whole file · outside the project</b>", shown("Write", file_path=__file__, content="x"))
-        self.assertIn("sensitive file", shown("Edit", file_path="/repo/.env", old_string="a", new_string="b"))
-        out = shown("Bash", command="rm " + "<" * 5000)
-        self.assertLess(len(out), 2500)                                      # 2000 + the summary line, &lt; escaped
-        self.assertRegex(out, r"\d+ more characters</blockquote>")
+        out = rem.asked_detail("Bash", {"command": "rm " + "<" * 5000}, ["deletes"])
+        self.assertTrue(out.startswith("• Check: deletes\n<pre>rm "))
+        self.assertLess(len(out), 3600)                                      # &lt; escaped, one Telegram message
+        self.assertRegex(out, r"\d+ more characters</pre>")
 
-    def test_permission_message_shows_a_command_only_when_it_is_risky(self):
+    def said(self, tr, text, call="t2", **inp):
+        """The assistant message Claude Code adds to a transcript for one tool call, with text before it or none."""
+        content = ([{"type": "text", "text": text}] if text else []) + [{"type": "tool_use", "id": call, "name": "Write", "input": inp}]
+        with open(tr, "a") as f:
+            for b in content:   # one line per block, as Claude Code writes them
+                f.write(json.dumps({"type": "assistant", "message": {"id": "m" + call, "content": [b]}}) + "\n")
+
+    def test_the_words_come_from_the_text_before_the_call(self):
+        self.phone_turn()
+        tr, inp = self.home / "t.jsonl", {"file_path": "/x/a.txt", "content": "hi"}
+        tr.write_text(json.dumps({"type": "user", "message": {"content": "go"}}) + "\n")
+        self.said(tr, "An older step.", "t1", **inp)                          # the same call before, with its result
+        with open(tr, "a") as f:
+            f.write(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}) + "\n")
+        p = self.start("PermissionRequest", tool_name="Write", tool_input=inp, transcript_path=str(tr))
+        time.sleep(1)                                                         # the transcript comes after the hook has started
+        self.said(tr, "Done with A.\n\nWrites the **count** to `a.txt`.", "t2", **inp)
+        (msg,) = self.wait_sent(1)
+        self.assertIn("<b>Writes the count to a.txt.</b>\n• Creates /x/a.txt (1 line)", msg[1])
+        self.assertIn("Writes the count to a.txt.", self.run_r("waiting").stdout)   # so do the lists of what waits
+        self.run_r("answer", "AR1", "--pick", "allow")
+        self.finish(p)
+
+    def test_a_request_without_words_goes_back_once(self):
+        self.phone_turn()
+        tr, inp = self.home / "t.jsonl", {"file_path": "/x/a.txt", "content": "hi"}
+        tr.write_text(json.dumps({"type": "user", "message": {"content": "go"}}) + "\n")
+        self.said(tr, "", "t1", **inp)
+        ask = lambda: self.start("PermissionRequest", tool_name="Write", tool_input=inp, transcript_path=str(tr))
+        back = self.finish(ask())["hookSpecificOutput"]["decision"]
+        self.assertEqual(back["behavior"], "deny")
+        self.assertNotIn("interrupt", back)
+        self.assertIn("not refused", back["message"])
+        self.assertFalse((self.home / "sent.jsonl").exists())                 # the user saw nothing
+        self.assertEqual((self.waiting()["sessions"], self.waiting()["runs"]["aaaa1111"]["asks"]), ({}, []))
+        p = ask()                                                             # the same again: asked as it is
+        (msg,) = self.wait_sent(1)
+        self.assertIn("Claude did not say", msg[1])
+        self.run_r("answer", "AR1", "--pick", "allow")
+        self.finish(p)
+
+    def test_a_request_sent_back_is_not_reported_as_refused(self):
+        self.conversation()
+        tr, inp = self.home / "t.jsonl", {"file_path": "/x/a.txt", "content": "hi"}
+        tr.write_text("")
+        self.said(tr, "", "t1", **inp)
+        (self.home / "ask.json").write_text(json.dumps({"hook_event_name": "PermissionRequest", "session_id": "cccc3333", "tool_name": "Write",
+                                                        "tool_input": inp, "transcript_path": str(tr)}))
+        self.env["FAKE_RUN"] = "%s %s track < %s > %s" % (sys.executable, SCRIPTS / "reminder.py", self.home / "ask.json", self.home / "back.json")
+        self.env["FAKE_DENIED"] = json.dumps([{"tool_name": "Write", "tool_input": inp},
+                                              {"tool_name": "Bash", "tool_input": {"command": "git push", "description": "Push it"}}])
+        self.say("AR1 build it")
+        (msg,) = self.wait_sent(1)
+        self.assertIn("not refused", (self.home / "back.json").read_text())
+        self.assertIn("⛔ Not allowed: Push it", msg[1])                       # refused by Claude Code itself: told
+        self.assertNotIn("a.txt", msg[1])
+
+    def test_details_button_decides_nothing(self):
+        self.phone_turn()
+        p = self.permission()
+        (msg,) = self.wait_sent(1)
+        self.assertNotIn("git push origin main", msg[1])
+        self.assertIn("ar:AR1:code", msg[3])
+        self.assertIn("Sent below", self.run_r("answer", "AR1", "--pick", "code", status=5).stderr)   # 0 or 3: the bot removes the buttons
+        details = self.wait_sent(2)[1]
+        self.assertEqual(len(details), 2)                                     # no buttons of its own
+        self.assertTrue(details[1].startswith("📄 <b>AR1</b> · Push the branch\n"), details[1])
+        self.assertIn("<pre>git push origin main</pre>", details[1])
+        self.assertIsNone(p.poll())
+        self.assertIn("allowed", self.run_r("answer", "AR1", "--pick", "allow").stdout)
+        self.assertEqual(self.finish(p)["hookSpecificOutput"]["decision"], {"behavior": "allow"})
+        self.run_r("answer", "AR1", "--pick", "code", status=3)
+
+    def test_what_counts_as_risky(self):
         rem = load("reminder")
-        shown = lambda tool, **inp: "\n".join(rem.asked_for(tool, inp, "/repo"))
-        script = "python3 - <<'PY'\nimport json\nr = fetch_json(url, {'dateRanges': []})\nprint(r)\nPY"
-        self.assertEqual(shown("Bash", command=script, description="Query GA4 page views"), "• Query GA4 page views")
-        self.assertEqual(shown("Bash", command="npm test"), "• <code>npm test</code>")
-        out = shown("Bash", command="git add . && git push --force origin main", description="Push the fix")
-        self.assertEqual(out, "• Push the fix\n⚠️ <b>discards changes · pushes / publishes</b>\n"
-                              "<blockquote expandable>git add . &amp;&amp; git push --force origin main</blockquote>")
         risky = lambda command: rem.risks("Bash", {"command": command})
         for command in ("rm -rf build", "find . -delete", "sqlite3 a.db 'delete from t'", "git reset --hard",
                         "firebase deploy", "curl -d a=1 https://x", "telelens send hi", "sudo ls", "kill 42"):
@@ -1554,7 +1653,7 @@ class Phone(HookCase):
         self.phone_turn()
         p = self.permission()
         msg = self.wait_sent(2)[1]
-        self.assertIn("xin dùng", msg[1])
+        self.assertIn("xin quyền\n\n<b>Push the branch</b>\n• Chạy lệnh trên máy này\n⚠️ <b>Bước này có: push / publish</b>", msg[1])
         self.assertIn("Cho phép hết lượt này", json.loads(msg[3])[1][0]["text"])
         self.assertIn("đã cho phép", self.run_r("answer", re.search(r"ar:(AR\d+):all", msg[3]).group(1), "--pick", "all").stdout)
         self.finish(p)

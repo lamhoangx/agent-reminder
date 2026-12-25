@@ -143,7 +143,7 @@ Reply to a message about an AR, or write its code yourself (`AR7 push it`). Away
 2. The result comes back under the same code. Reply to it to go on.
 3. If the conversation can no longer be opened, or a follow-up task has none, a new one starts in the same folder.
 
-- **Permission requests go to your phone** as one line saying what they do. A risky command (deleting, pushing, sending, discarding changes, sudo / kill) gets ⚠️ and the command, collapsed; a file edit gets its change, collapsed. These turns always use the `default` permission mode, even if the tab skips permission prompts.
+- **Permission requests go to your phone in words, without code:** what the step is for and what it changes, in Claude's own sentence; the kind of step (a command, a file edit, another machine); and ⚠️ when it deletes, pushes, sends, discards changes or stops processes. **Details** sends the command or the change as a separate message and decides nothing. A request Claude did not explain goes back to it for that sentence before you see it. These turns always use the `default` permission mode, even if the tab skips permission prompts.
 - **A request left unanswered ends the turn**: after 4 hours, or when you stop reminding its code. Claude does not try another way under a new code; the result says where it stopped.
 - **Fewer requests:** with `"auto_allow": true` in `config.json`, such a turn does not ask for what only reads, or writes data: read commands, downloads into a temporary folder, new files and notes in the project, `ssh host` with a read command, Python scripts that do no more than that. Deleting, moving, changing code or settings, git changes, sending, pushing, secrets, and anything it does not recognise still ask, with the reason after ⚠️. It opens the scripts a command runs and judges what is in them. It guards against mistakes, it is not a sandbox.
   - Your own `ssh` wrapper: `"remote_shells": [["~/bin/box", "sh"]]` makes `box sh '<command>'` count as `ssh host '<command>'`.
@@ -175,7 +175,7 @@ While it is on, every Claude Code conversation on this machine sends its asks to
 
 | Ask | On your phone |
 |---|---|
-| Permission prompt | **Allow** / **Deny**, plus **Always allow** when Claude Code offers "don't ask again". Replying with text denies and passes your words to Claude. |
+| Permission prompt | what it is for, in words, with **Allow** / **Deny** and **Details** (the command or the change), plus **Always allow** when Claude Code offers "don't ask again". Replying with text denies and passes your words to Claude. |
 | `AskUserQuestion` box | one button per option, or reply with text or numbers like `1,3` |
 | Reply ending in a question | **Yes** / **No**, or reply in your own words |
 
@@ -190,12 +190,12 @@ While it is on, every Claude Code conversation on this machine sends its asks to
 - **Buttons (away mode, approving a due task):** it also gets `--buttons '<inline_keyboard JSON>'`, with `callback_data` = `ar:<code>:<pick>`. A script that cannot show buttons must exit non-zero; the terminal then asks at once.
 - **Your bot**, after checking that the tap or reply comes from you, runs:
   ```bash
-  reminder.py answer AR12 --pick allow            # allow | always | deny | yes | no | an option number
+  reminder.py answer AR12 --pick allow            # allow | always | deny | code | yes | no | an option number
   reminder.py answer AR7 --pick run               # a due task: run | drop | z1h | z3h | zmai (snooze 1 h / 3 h / tomorrow 9h)
   reminder.py answer AR12.2 --text "your words"   # a reply: the first AR code in the message is the target
   reminder.py done AR7 --result "…"               # for /done_AR7
   ```
-  Exit 3 means the code takes no answer any more: treat the reply as an ordinary message. The path of `reminder.py` is the `script` key in `~/.claude-agent-reminder/config.json`.
+  Exit 3 means the code takes no answer any more: treat the reply as an ordinary message. Exit 5 (`code`, the Details button) means the command or the change was sent as its own message and nothing is decided yet: keep the buttons. The path of `reminder.py` is the `script` key in `~/.claude-agent-reminder/config.json`.
 - **Per repository:** `~/.claude-agent-reminder/routes.json` sends one repo's reminders to its own channel; with `"phone": true` that repo's own bot gets everything about it, buttons included (section 7 of [operations.md](skills/agent-reminder/references/operations.md)).
 
 </details>
@@ -203,7 +203,7 @@ While it is on, every Claude Code conversation on this machine sends its asks to
 ## Privacy
 
 - Everything stays in `~/.claude-agent-reminder/` on your machine.
-- Only the push message leaves it, and only if you set one up. It holds conversation titles, repository names and question text; in away mode also the command or file path of each permission request.
+- Only the push message leaves it, and only if you set one up. It holds conversation titles, repository names and question text; in away mode, and in a turn you started from your phone, also what each permission request is for, and the command or the change itself when you tap **Details** (its first 100 characters when Claude gave no words for it).
 - The skill tells agents never to write secrets into a task.
 
 <details>
