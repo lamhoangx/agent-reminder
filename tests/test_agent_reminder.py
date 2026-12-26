@@ -998,10 +998,24 @@ class HookCase(unittest.TestCase):
             data = json.loads(f.read_text()) if f.exists() else {}
             for h in list(data.get("held", {}).values()) + [t["held"] for t in data.get("tasks", []) if t.get("held")]:
                 h["until"] = past
+            if "limits" in data:
+                data["limits"] = dict.fromkeys(data["limits"], past)
             if data:
                 f.write_text(json.dumps(data))
         if not still:
             self.env.pop("FAKE_LIMIT", None)
+
+    def spare(self):
+        """A second account, the fallback one; its `projects` is linked to the first one's, as on the user's Mac."""
+        (self.home / "projects").mkdir(exist_ok=True)
+        d = self.home / "spare"
+        d.mkdir()
+        (d / "projects").symlink_to(self.home / "projects")
+        cfg = json.loads((self.home / "config.json").read_text())
+        (self.home / "config.json").write_text(json.dumps(dict(cfg, fallback_accounts=[str(d)])))
+
+    def accounts(self):
+        return [json.loads(x)["account"] for x in (self.home / "claude.jsonl").read_text().splitlines()]
 
     def run_r(self, *args, stdin=None, status=0):
         r = subprocess.run([sys.executable, str(SCRIPTS / "reminder.py"), *args], input=stdin,
@@ -1179,9 +1193,10 @@ FAKE_CLAUDE = '''#!/usr/bin/python3
 """claude -p as `carry` runs it: records the call, adds the turn to the transcript, answers with $FAKE_REPLY."""
 import glob, json, os, sys, time
 home, argv, prompt = os.environ["AGENT_REMINDER_HOME"], sys.argv[1:], sys.stdin.read()
+account = os.path.basename(os.environ.get("CLAUDE_CONFIG_DIR") or ".claude")
 with open(home + "/claude.jsonl", "a") as f:
     f.write(json.dumps({"argv": argv, "prompt": prompt, "cwd": os.getcwd(), "phone": os.environ.get("AGENT_REMINDER_PHONE"),
-                        "nested": os.environ.get("CLAUDECODE")}) + "\\n")
+                        "nested": os.environ.get("CLAUDECODE"), "account": account}) + "\\n")
 refused = os.environ.get("FAKE_NO_CREDITS")   # "1": the account's own model is refused; "all": every model is
 if refused == "all" or refused and "--model" not in argv:
     if "--session-id" in argv:   # the real one keeps a transcript of the refused turn: its session id is taken
@@ -1193,7 +1208,15 @@ if refused == "all" or refused and "--model" not in argv:
 time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
 if os.environ.get("FAKE_RUN"):   # what the agent does for the task: claim / done
     os.system(os.environ["FAKE_RUN"])
-if os.environ.get("FAKE_LIMIT"):   # "5-hour": refused for the next hour, written down as the real one does (24/12/2026)
+flag = "--session-id" if "--session-id" in argv else "--resume"
+owners = home + "/owners.json"
+own = json.load(open(owners)) if os.path.exists(owners) else {}
+if own.setdefault(argv[argv.index(flag) + 1], account) != account:
+    print(json.dumps({"type": "result", "is_error": True, "errors": ["Failed to resume session: This session was started with another account"]}))
+    sys.exit(1)
+json.dump(own, open(owners, "w"))
+if os.environ.get("FAKE_LIMIT") and account in os.environ.get("FAKE_LIMIT_ON", account).split():
+    # "5-hour": refused for the next hour, written down as the real one does (24/12/2026); FAKE_LIMIT_ON: those accounts only
     sid = argv[argv.index("--session-id" if "--session-id" in argv else "--resume") + 1]
     path = (glob.glob(home + "/projects/*/%s.jsonl" % sid) or [home + "/projects/p/%s.jsonl" % sid])[0]
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1282,6 +1305,17 @@ class Phone(HookCase):
         self.assertTrue(msg[1].startswith("💬 <b>AR1 (Weekly report)</b>"))
         self.assertIn("Sent.", msg[1])
         self.assertEqual(self.waiting()["sessions"], {})
+
+    def test_a_reply_waits_for_its_conversations_account_even_with_a_fallback_account(self):
+        self.spare()
+        self.env.update(FAKE_LIMIT="weekly", FAKE_LIMIT_ON=self.home.name)   # the conversation is this account's
+        self.conversation()
+        self.say("AR1 go")
+        self.assertIn("at its weekly limit", self.wait_sent(1)[0][1])
+        self.carries_end()
+        self.assertEqual(self.accounts(), [self.home.name])
+        self.assertNotIn("Went on", self.run_r("notify").stdout)
+        self.assertEqual(list(self.waiting()["held"]), ["cccc3333"])
 
     def test_a_reply_ending_in_a_question_waits_under_the_same_code(self):
         self.conversation()
@@ -2150,6 +2184,76 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.assertIn("Count the crashes", second["prompt"])                 # the task as it is now: it may have been edited
         self.assertIn("--session-id", third["argv"])                         # AR2 follows in a conversation of its own
         self.assertEqual([(t["status"], "held" in t) for t in self.tasks()], [("done", False)] * 2)
+
+    def calls_made(self):
+        return [json.loads(x) for x in (self.home / "claude.jsonl").read_text().splitlines()]
+
+    def test_a_task_refused_by_a_usage_limit_starts_again_on_a_fallback_account_until_the_reset(self):
+        self.spare()
+        self.env.update(AGENT_REMINDER_TASK_APPROVAL="auto", FAKE_LIMIT="weekly", FAKE_LIMIT_ON=".claude")
+        self.agent_closes_its_own()
+        for title in ("One", "Two", "Three"):
+            self.task(title)
+        self.run_r("notify")
+        first = self.wait_sent(3)[0][1]                                      # AR2 and AR3 follow by themselves
+        self.carries_end()
+        self.assertIn(".claude is at its usage limit until", first)
+        self.assertIn("so this turn ran on spare.", first)
+        self.assertEqual(self.accounts(), [".claude", "spare", "spare", "spare"])   # refused once, not asked again
+        refused, again = self.calls_made()[:2]
+        self.assertNotIn("--resume", again["argv"])                          # the history does not go to the other account
+        self.assertNotEqual(refused["argv"][refused["argv"].index("--session-id") + 1],
+                            again["argv"][again["argv"].index("--session-id") + 1])
+        self.assertIn("Count the crashes", again["prompt"])
+        self.assertIn("was cut off by a usage limit", again["prompt"])
+        self.assertNotIn("was cut off", self.calls_made()[2]["prompt"])      # AR2 had no run before this one
+        self.assertEqual([(t["status"], "held" in t) for t in self.tasks()], [("done", False)] * 3)
+        self.limit_passes()                                                  # the reset: its own account again
+        self.task("Four")
+        self.run_r("notify")
+        last = self.wait_sent(4)[3][1]
+        self.carries_end()
+        self.assertEqual(self.accounts()[-1], ".claude")
+        self.assertNotIn("usage limit", last)
+
+    def test_a_task_put_aside_starts_on_a_fallback_account_set_later_in_a_new_conversation(self):
+        self.env.update(AGENT_REMINDER_TASK_APPROVAL="auto", FAKE_LIMIT="weekly", FAKE_LIMIT_ON=".claude")
+        self.task()
+        self.run_r("notify")
+        self.wait_sent(1)
+        self.carries_end()
+        self.spare()
+        self.agent_closes_its_own()
+        self.assertIn("Went on after the usage limit: AR1", self.run_r("notify").stdout)
+        self.assertIn("so this turn ran on spare.", self.wait_sent(2)[1][1])
+        self.carries_end()
+        self.assertEqual(self.accounts(), [".claude", "spare"])
+        self.assertNotIn("--resume", self.calls_made()[1]["argv"])
+        self.assertIn("Count the crashes", self.calls_made()[1]["prompt"])
+        self.assertIn("was cut off by a usage limit", self.calls_made()[1]["prompt"])
+        self.assertEqual([(t["status"], "held" in t) for t in self.tasks()], [("done", False)])
+
+    def test_with_every_account_at_its_limit_the_task_waits_and_one_put_aside_takes_a_fallback_set_later(self):
+        self.spare()
+        self.env.update(AGENT_REMINDER_TASK_APPROVAL="auto", FAKE_LIMIT="weekly")
+        self.task()
+        self.run_r("notify")
+        self.assertIn("at its weekly limit", self.wait_sent(1)[0][1])
+        self.carries_end()
+        self.assertEqual(self.accounts(), [".claude", "spare"])
+        self.assertTrue(self.tasks()[0]["held"]["config"].endswith("spare"))  # where the stopped conversation is
+        self.assertNotIn("Went on", self.run_r("notify").stdout)
+        waiting = json.loads((self.home / "waiting.json").read_text())        # the fallback has usage again, the own one not
+        waiting["limits"] = {k: v for k, v in waiting["limits"].items() if not k.endswith("spare")}
+        (self.home / "waiting.json").write_text(json.dumps(waiting))
+        self.edit(0, held=dict(self.tasks()[0]["held"], until=(datetime.now().astimezone() - timedelta(minutes=2)).isoformat()))
+        self.env["FAKE_LIMIT_ON"] = ".claude"
+        self.agent_closes_its_own()
+        self.assertIn("Went on after the usage limit: AR1", self.run_r("notify").stdout)
+        self.wait_sent(2)
+        self.carries_end()
+        self.assertEqual(self.accounts()[-1], "spare")
+        self.assertEqual([(t["status"], "held" in t) for t in self.tasks()], [("done", False)])
 
     def test_a_usage_limit_stops_only_its_own_account(self):
         self.env.update(AGENT_REMINDER_TASK_APPROVAL="auto", FAKE_LIMIT="5-hour")

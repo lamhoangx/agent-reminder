@@ -38,7 +38,8 @@ Contents: 1. Install · 2. Store and logs · 3. Hooks · 4. Tracking waiting con
 - `config.json`: `notify_cmd` and `script` (section 1), optional `claude_cmd` (the `claude` that runs turns from the phone),
   `model` (the default model: the conversations due tasks start, and where a refused turn goes; without it Claude Code's `model`
   setting, which `/model <name>` typed in any conversation overwrites for all), `fallback_models` (what follows when the turn's
-  model is refused, see `MODEL_REFUSED`: default the default model, then `["opus", "sonnet"]`; `[]` turns it off) and
+  model is refused, see `MODEL_REFUSED`: default the default model, then `["opus", "sonnet"]`; `[]` turns it off),
+  `fallback_accounts` (config dirs a turn may run on while its own account is at its usage limit; default none, section 6) and
   `lang` (`vi`: Telegram messages in Vietnamese; default English). `routes.json`: per-repo channels (section 7).
 - `away.json`: exists while away mode is on (section 4).
 A task `running` for more than 6 hours counts as stuck and is offered again. A task offered in another session within the last
@@ -305,6 +306,15 @@ opens, before its prompt: seen 15/12 in VS Code) and then opens a tab whose firs
   takes the task over (closed at the computer, the phone hears of it), and a prompt typed into the conversation at the computer takes a message over (`phone_notice`).
   A task's one approval stays given (`held.approved`), "allow all" of the turn does not. `hook.log`: `held until …`,
   `usage limit over, going on with …`.
+  **Fallback accounts** (user 26/12/2026: AR346 waited for a weekly limit while another account was free). `fallback_accounts`
+  in `config.json`. A refused turn notes the reset (`waiting.json` "limits", `note_limit()`). A due task then starts again, in the
+  same `carry`, as a **new** conversation on the first fallback not at its limit (`run_account()`, `CUT_BEFORE`); a task
+  already put aside does the same at the next `notify`. A conversation is never resumed on another account: Claude Code 2.1.358
+  answers "This session was started with another account" (its history would be sent there; `--fork-session` would copy it,
+  not used). So a message of the user waits for the reset. Asked at every start, so the task's own account is used again once
+  its reset has passed. A task added by a run on a fallback keeps the first account (`AGENT_REMINDER_ACCOUNT` ->
+  `origin.config`). `hook.log`:
+  `… Next account: …`; the result message has a 🔁 line. Only turns `carry` runs: a window at the computer is Claude Code's own.
   Tested with Claude Code 2.1.358: a task cut off after its first step, with the error entry of 24/12 in its transcript, went on
   with the second step and did not repeat the first. The limit itself was not reached for the test.
 ## 7. Per-repo channels (optional)

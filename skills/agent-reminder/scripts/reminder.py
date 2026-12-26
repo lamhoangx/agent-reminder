@@ -473,6 +473,8 @@ def cmd_add(a):
         die(str(e))
     cwd = os.path.abspath(a.cwd or os.getcwd())
     origin = {"session": session_id(), "cwd": cwd}
+    if os.environ.get("AGENT_REMINDER_ACCOUNT"):   # added by a turn on a fallback account (claude_env)
+        origin["config"] = os.environ["AGENT_REMINDER_ACCOUNT"]
     tr = transcript_of(origin["session"])
     if tr:
         origin.update(transcript=tr, title=session_title(tr))
@@ -925,6 +927,8 @@ def drop_old_waiting(w):
         w["codes"] = {n: e for n, e in w["codes"].items() if parse_ts(e["since"]) >= cutoff}
     if "held" in w:   # what could not be started again for this long
         w["held"] = {s: h for s, h in w["held"].items() if now() - parse_ts(h["until"]) < dt.timedelta(hours=WAITING_DROP_H)}
+    if "limits" in w:
+        w["limits"] = {a: u for a, u in w["limits"].items() if parse_ts(u) > now()}
     if "phone" in w:
         w["phone"] = {s: ts for s, ts in w["phone"].items() if ts and parse_ts(ts[-1]["at"]) >= cutoff}
     if "reminders" in w:   # as long as a wait is kept: after that nothing says how it ended
@@ -1077,7 +1081,7 @@ def config_dirs():
     script = load_config().get("script") or ""
     out = []
     for d in (os.environ.get("CLAUDE_CONFIG_DIR"), script and os.path.dirname(os.path.dirname(os.path.dirname(
-            os.path.dirname(script)))), os.path.expanduser("~/.claude")):
+            os.path.dirname(script)))), os.path.expanduser("~/.claude"), *fallback_accounts()):
         if d and d not in out:
             out.append(d)
     return out
@@ -1649,11 +1653,11 @@ def run_due(tasks, ref):
     with store() as data:
         doubt = {t["id"] for t in tasks if not_passed(t, all_tasks(data))}   # what it builds on failed: ask with buttons
     tasks = [t for t in tasks if t["id"] not in doubt]
-    ids, full = [t["id"] for t in tasks], limited_accounts(ref)
+    ids = [t["id"] for t in tasks]
     for t in tasks:
         if at_work():   # again for each: `notify` and a run that just ended can be here at the same time
             break
-        if full and account(run_conversation(t)["config"]) in full:   # it would be refused at once: after the reset
+        if no_account(run_conversation(t)["config"], ref):   # it would be refused at once: after the reset
             continue
         try:
             approve_task(t["id"], auto=True)
@@ -1691,6 +1695,9 @@ LIMIT_OVER = (
     "[agent-reminder] The turn above was cut off by the account's usage limit, which is over now. Go on with what the user's "
     "messages above ask and is not finished. Check what was done before the stop and do not repeat it; read again any number or "
     "state you rely on, hours may have passed.")
+# config.json `fallback_accounts` (user 26/12/2026: AR346 waited for a weekly limit while another account was free).
+CUT_BEFORE = ("\n\n(An earlier run of this task was cut off by a usage limit. Check what it did before you do anything a "
+              "second time.)")
 
 
 class UsageLimit(RuntimeError):
@@ -1724,15 +1731,62 @@ def account(config):
 
 
 def limited_accounts(ref):
-    """The Claude Code config dirs whose account is at its usage limit now, as far as a turn put aside shows it."""
-    held = list((load_json(WAITING, {}).get("held") or {}).values()) + \
+    """{config dir: when its usage is back} of the accounts at their usage limit now: the ones a turn was refused on
+    (waiting.json "limits"), and those of the turns put aside."""
+    w = load_json(WAITING, {})
+    held = list((w.get("held") or {}).values()) + \
         [t["held"] for t in load_json(STORE, {"tasks": []})["tasks"] if t.get("held") and t["status"] in OPEN]
-    return {account(h.get("config")) for h in held if not limit_over(h, ref)}
+    seen = [(account(h.get("config")), h["until"]) for h in held] + list((w.get("limits") or {}).items())
+    out = {}
+    for acc, until in sorted(seen, key=lambda x: parse_ts(x[1])):
+        if not limit_over({"until": until}, ref):
+            out[acc] = until   # the latest one stays
+    return out
+
+
+def note_limit(config, until):
+    """An account that just refused a turn: nothing else starts on it before `until`."""
+    with wait_store(write=True) as w:
+        w.setdefault("limits", {})[account(config)] = until.isoformat()
+
+
+def fallback_accounts():
+    """config.json `fallback_accounts`: the config dirs a turn may run on while its own account is at its limit, in order."""
+    v = load_config().get("fallback_accounts")
+    dirs = [os.path.expanduser(d) for d in v if isinstance(d, str)] if isinstance(v, list) else []
+    return [d for d in dirs if os.path.isdir(d)]
+
+
+def run_account(own, ref):
+    """The config dir a new conversation starts on: `own`, unless that account is at its limit and a fallback one is not.
+    Asked at every start, so it is `own` again once its limit is over. Only for a new conversation: Claude Code refuses to
+    resume one on another account, as that would send its history there (26/12/2026, AR346)."""
+    full = limited_accounts(ref)
+    if account(own) in full:
+        for d in fallback_accounts():
+            if account(d) not in full:
+                return d
+    return own
+
+
+def no_account(own, ref):
+    """No new conversation can run now: `own` is at its limit, and so is every fallback account."""
+    full = limited_accounts(ref)
+    return bool(full) and account(run_account(own, ref)) in full
+
+
+def account_switched(own, config):
+    """The line of the result message for a turn that ran on a fallback account."""
+    until = limited_accounts(now()).get(account(own))
+    return L("🔁 %s is at its usage limit%s, so this turn ran on %s.", "🔁 %s đã hết hạn mức%s nên lượt này chạy bằng %s.") % (
+        os.path.basename(account(own)), L(" until %s", " tới %s") % tg_when(until, now()) if until else "",
+        os.path.basename(account(config)))
 
 
 def resume_held(ref):
-    """Goes on with what a usage limit stopped, once it is over: every message of the user, and one task, as run_due does.
-    Returns the codes. A task the user snoozed meanwhile comes back at its new time (run_due, or the Run button)."""
+    """Goes on with what a usage limit stopped, once it is over: every message of the user, and one task, as run_due does;
+    a task also as soon as a fallback account can take it. Returns the codes. A task the user snoozed meanwhile comes back
+    at its new time (run_due, or the Run button)."""
     out, waits = [], lambda w: [h for h in (w.get("held") or {}).values() if limit_over(h, ref)]
     with wait_store() as w:
         any_wait = waits(w)
@@ -1747,7 +1801,8 @@ def resume_held(ref):
                 h["started"] = ref.isoformat()
                 out.append(h["code"])
     with store() as data:
-        tasks = [t["id"] for t in data["tasks"] if t["status"] == "pending" and t.get("held") and limit_over(t["held"], ref)
+        tasks = [t["id"] for t in data["tasks"] if t["status"] == "pending" and t.get("held")
+                 and (limit_over(t["held"], ref) or not no_account(run_conversation(t)["config"], ref))
                  and parse_ts(t["due"]) <= ref and not needs_notify(t, ref)]
     for n in tasks:
         if at_work():
@@ -1773,7 +1828,7 @@ def phone_owned(t, ref):
         return ref - parse_ts(asked) < dt.timedelta(minutes=PHONE_WAIT_MIN)
     grace = PHONE_WAIT_MIN if task_auto() else PHONE_GRACE_MIN   # by themselves: one at a time, so some wait their turn
     return not t.get("notified_at") and (ref - parse_ts(t["due"]) < dt.timedelta(minutes=grace) or
-                                         task_auto() and account(run_conversation(t)["config"]) in limited_accounts(ref))
+                                         task_auto() and no_account(run_conversation(t)["config"], ref))
 
 
 TASK_BOX = re.compile(r"\s*(?:task|việc|viec)?\s*%s(\d+)\b" % CODE_PREFIX, re.I)   # header "Task AR7", question "AR7 (name) …"
@@ -2798,7 +2853,8 @@ def run_conversation(t):
     o = t.get("origin") or {}
     tr = o.get("transcript") if os.path.exists(o.get("transcript") or "") else transcript_of(o.get("session"))
     return {"session": None, "cwd": o.get("cwd"), "repo": o.get("repo") or os.path.basename(o.get("cwd") or ""),
-            "title": t["title"], "config": os.path.dirname(os.path.dirname(os.path.dirname(tr))) if tr else None}
+            "title": t["title"],
+            "config": o.get("config") or (os.path.dirname(os.path.dirname(os.path.dirname(tr))) if tr else None)}
 
 
 def open_task(n):
@@ -2991,10 +3047,14 @@ def claude_cmd():
     return load_config().get("claude_cmd") or shutil.which("claude") or (ext[-1] if ext else None)
 
 
-def claude_env(config, key):
+def claude_env(config, key, own=None):
     """The environment of a fresh claude: nothing of a session this was started from, only how to log in."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "AGENT_REMINDER_FORCE"))
            or k.startswith(("CLAUDE_CODE_USE_", "CLAUDE_CODE_OAUTH_TOKEN"))}
+    env.pop("AGENT_REMINDER_ACCOUNT", None)
+    if account(config) != account(own):   # a fallback account: its own login, not a token handed down with the environment
+        env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        env["AGENT_REMINDER_ACCOUNT"] = own or os.path.expanduser("~/.claude")
     if config and os.path.realpath(config) != os.path.realpath(os.path.expanduser("~/.claude")):
         env["CLAUDE_CONFIG_DIR"] = config
     return dict(env, AGENT_REMINDER_PHONE=key, AGENT_REMINDER_WORKER=str(os.getpid()))
@@ -3633,8 +3693,11 @@ def cmd_carry(a):
     held = (t or {}).get("held") if new and not a.check_token else None   # what a usage limit stopped, with its conversation
     if held:
         old = transcript_of(held["session"])
-        if old:
+        # another account would run it now (run_account): not this conversation then, a new one from the task
+        if old and account(run_account(e.get("config"), now())) == account(held.get("config")):
             e.update(session=held["session"], transcript=old, config=held.get("config"))
+        else:
+            said += CUT_BEFORE
     again = a.held or a.auto and bool(held)   # by itself after the reset; else the user's own word starts it
     key = wait = limit = None
     ok, denied, whole = False, [], []
@@ -3683,7 +3746,7 @@ def cmd_carry(a):
         if a.check_token and new:
             body = run_checks(n, a.check_token)
         else:
-            body, denied = phone_turn(n, e, t, said, fresh, key, new)
+            body, denied = phone_turn(n, e, t, said, fresh, key, new, words)
         ok = True
     except Exception as x:
         body, limit = str(x) or repr(x), x if isinstance(x, UsageLimit) else None
@@ -3782,6 +3845,13 @@ def cmd_carry(a):
                                          "held until %s: %s" % (limit.until.isoformat(), body[:120]) if limit else "failed: " + body[:200]))
 
 
+def phone_models(fresh, config):
+    """The models a turn tries, in order; None: what `claude` takes by itself."""
+    first = load_config().get("model") if fresh else None
+    fallback = load_config().get("fallback_models", ([] if fresh else [default_model(config)]) + FALLBACK_MODELS)   # fresh: ran on the default
+    return [first] + list(dict.fromkeys(m for m in (fallback if isinstance(fallback, list) else []) if m and isinstance(m, str) and m != first))
+
+
 def default_model(config=None):
     """config.json "model", else Claude Code's own default. `/model <name>` typed in any conversation changes the latter for all:
     on 25/12/2026 one tab went to Fable and the next due task ran on it and was refused."""
@@ -3808,8 +3878,9 @@ def model_switched(refusal, model):
     return L("🔁 %s, so this turn ran on %s.", "🔁 %s nên lượt này chạy bằng %s.") % (why, model_name(model))
 
 
-def phone_turn(n, e, t, said, fresh, key, new=False):
-    """One turn of the conversation in a claude of its own. Returns (reply, permission denials)."""
+def phone_turn(n, e, t, said, fresh, key, new=False, words=None):
+    """One turn of the conversation in a claude of its own. Returns (reply, permission denials). `words`: what a new
+    conversation is told, should the turn have to move to one on a fallback account."""
     cmd, cwd = claude_cmd(), e.get("cwd") if fresh else start_dir(e)
     if not cmd:
         raise RuntimeError("claude was not found: set claude_cmd in %s" % CONFIG)
@@ -3819,39 +3890,69 @@ def phone_turn(n, e, t, said, fresh, key, new=False):
     note = PHONE_NOTE.format(about="%s (%s)" % (code(n), conv_name(e)), code=code(n), repo=e.get("repo") or "?", folder=cwd,
                              lang=L("the language the user writes in", "Vietnamese")) + (TASK_NOTE.format(code=code(n), script=SCRIPT) if t else "") + \
         (ONCE_NOTE if approve_once() else "")
-    config, refusal = (live or {}).get("base") or e.get("config"), None
-    first = load_config().get("model") if fresh else None   # None: what `claude` takes by itself
-    fallback = load_config().get("fallback_models", ([] if fresh else [default_model(config)]) + FALLBACK_MODELS)   # fresh: ran on the default
-    models = [first] + list(dict.fromkeys(m for m in (fallback if isinstance(fallback, list) else []) if m and isinstance(m, str) and m != first))
-    prompt, start = phone_prompt(said, n, e, t, fresh, new), \
-        (["--session-id", e["session"]] + (["--name", e["title"]] if e.get("title") else [])) if fresh else ["--resume", e["session"]]
-    for i, model in enumerate(models):
-        r = subprocess.run([cmd, "-p"] + start + ["--output-format", "json",
-                            "--settings", turn_settings(), "--permission-mode", "default", "--append-system-prompt", note] +
-                           (["--model", model] if model else []) +
-                           # the task's own bookkeeping needs no tap; the work itself still asks
-                           (["--allowedTools=" + ",".join("Bash(/usr/bin/python3 %s %s)" % (SCRIPT, x % code(n))
-                                                          for x in ("claim %s", "done %s:*"))] if t else []),
-                           input=prompt, cwd=cwd, env=claude_env(config, key),
-                           capture_output=True, text=True, timeout=PHONE_TURN_H * 3600)
-        try:
-            res = json.loads(r.stdout.strip().splitlines()[-1])
-        except (ValueError, IndexError):
-            raise RuntimeError((r.stderr or r.stdout or "claude ended with status %d" % r.returncode).strip()[-500:])
-        if not (res.get("is_error") and MODEL_REFUSED.search(str(res.get("result") or ""))) or i + 1 == len(models):
+    own = (live or {}).get("base") or e.get("config")
+    # a conversation stays on the account it is on; one about to be started may go to a fallback account (run_account)
+    config, ends = run_account(own, now()) if fresh else own, []
+    if account(config) != account(own):
+        hook_log("phone %s session=%s fallback account %s: %s is at its limit" % (
+            code(n), e["session"][:8], os.path.basename(account(config)), os.path.basename(account(own))))
+    models = phone_models(fresh, config)
+    opening = lambda: ["--session-id", e["session"]] + (["--name", e["title"]] if e.get("title") else [])
+    prompt, start = phone_prompt(said, n, e, t, fresh, new), opening() if fresh else ["--resume", e["session"]]
+    while True:   # once, and once more for each fallback account a usage limit sends it to
+        refusal = None
+        for i, model in enumerate(models):
+            r = subprocess.run([cmd, "-p"] + start + ["--output-format", "json",
+                                "--settings", turn_settings(), "--permission-mode", "default", "--append-system-prompt", note] +
+                               (["--model", model] if model else []) +
+                               # the task's own bookkeeping needs no tap; the work itself still asks
+                               (["--allowedTools=" + ",".join("Bash(/usr/bin/python3 %s %s)" % (SCRIPT, x % code(n))
+                                                              for x in ("claim %s", "done %s:*"))] if t else []),
+                               input=prompt, cwd=cwd, env=claude_env(config, key, own),
+                               capture_output=True, text=True, timeout=PHONE_TURN_H * 3600)
+            try:
+                res = json.loads(r.stdout.strip().splitlines()[-1])
+            except (ValueError, IndexError):
+                raise RuntimeError((r.stderr or r.stdout or "claude ended with status %d" % r.returncode).strip()[-500:])
+            if not (res.get("is_error") and MODEL_REFUSED.search(str(res.get("result") or ""))) or i + 1 == len(models):
+                break
+            hook_log("phone %s session=%s refused: %s Next model: %s" % (code(n), e["session"][:8], str(res["result"])[:120], models[i + 1]))
+            # The conversation holds the message and whatever was done before the refusal: the next model goes on in it.
+            refusal, prompt, start = refusal or str(res["result"]), MODEL_CHANGED, ["--resume", e["session"]]
+        if not res.get("is_error"):
             break
-        hook_log("phone %s session=%s refused: %s Next model: %s" % (code(n), e["session"][:8], str(res["result"])[:120], models[i + 1]))
-        # The conversation holds the message and whatever was done before the refusal: the next model goes on in it.
-        refusal, prompt, start = refusal or str(res["result"]), MODEL_CHANGED, ["--resume", e["session"]]
-    if res.get("is_error"):   # "errors" says why there was no turn at all, e.g. a conversation of another account
+        # "errors" says why there was no turn at all, e.g. a conversation of another account
         text = str(res.get("result") or "; ".join(map(str, res.get("errors") or [])) or res.get("subtype") or "claude failed")[:500]
-        if LIMIT.search(text):
-            raise UsageLimit(text, limit_end(e.get("transcript") or transcript_of(e["session"])), config)
-        raise RuntimeError(text)
-    if refusal:
+        if not LIMIT.search(text):
+            raise RuntimeError(text)
+        ends.append(limit_end(e.get("transcript") or transcript_of(e["session"])))
+        note_limit(config, ends[-1])
+        other = run_account(own, now()) if new or fresh else config   # a message waits for its conversation's account
+        if account(other) in limited_accounts(now()):
+            e["config"] = config
+            raise UsageLimit(text, min(ends), config)
+        hook_log("phone %s session=%s %s: %s Next account: %s" % (
+            code(n), e["session"][:8], os.path.basename(account(config)), text[:120], os.path.basename(account(other))))
+        config = other
+        with store(write=True) as data:
+            x = next((x for x in data["tasks"] if x["id"] == n), None)
+            if x and x["status"] == "running" and (x.get("claimed") or {}).get("session") == e["session"]:
+                x["status"] = "pending"   # or the new conversation could not claim it
+                x.pop("claimed", None)
+        e["session"], fresh = str(uuid.uuid4()), True
+        e.pop("transcript", None)
+        models = phone_models(fresh, config)
+        again = words or said
+        prompt, start = phone_prompt(again + (CUT_BEFORE if t and CUT_BEFORE not in again else ""), n, e, t, fresh, new), opening()
+    if fresh:
+        e["config"] = config   # the account this conversation is on from now
+    lines = [model_switched(refusal, model)] if refusal else []
+    if account(config) != account(own):
+        lines.append(account_switched(own, config))
+    if lines:
         with wait_store(write=True) as w:
             if key in w.get("runs", {}):
-                w["runs"][key]["switched"] = model_switched(refusal, model)
+                w["runs"][key]["switched"] = "\n".join(lines)
     return (res.get("result") or "").strip() or "(no text in the reply)", res.get("permission_denials") or []
 
 
