@@ -1757,6 +1757,13 @@ def fallback_accounts():
     return [d for d in dirs if os.path.isdir(d)]
 
 
+def task_account():
+    """config.json `task_account`: the config dir every due task's new conversation starts on, whoever recorded the task."""
+    v = load_config().get("task_account")
+    d = os.path.expanduser(v) if isinstance(v, str) and v else None
+    return d if d and os.path.isdir(d) else None
+
+
 def run_account(own, ref):
     """The config dir a new conversation starts on: `own`, unless that account is at its limit and a fallback one is not.
     Asked at every start, so it is `own` again once its limit is over. Only for a new conversation: Claude Code refuses to
@@ -2849,12 +2856,14 @@ AUTO_SAID = (
 
 
 def run_conversation(t):
-    """The conversation `carry --new` starts for task t: its folder, in the Claude Code config dir the task was recorded in."""
+    """The conversation `carry --new` starts for task t: its folder, in the Claude Code config dir `task_account` names,
+    else the one the task was recorded in."""
     o = t.get("origin") or {}
     tr = o.get("transcript") if os.path.exists(o.get("transcript") or "") else transcript_of(o.get("session"))
     return {"session": None, "cwd": o.get("cwd"), "repo": o.get("repo") or os.path.basename(o.get("cwd") or ""),
             "title": t["title"],
-            "config": o.get("config") or (os.path.dirname(os.path.dirname(os.path.dirname(tr))) if tr else None)}
+            "config": task_account() or o.get("config") or
+            (os.path.dirname(os.path.dirname(os.path.dirname(tr))) if tr else None)}
 
 
 def open_task(n):

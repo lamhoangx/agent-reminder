@@ -2216,6 +2216,18 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.assertEqual(self.accounts()[-1], ".claude")
         self.assertNotIn("usage limit", last)
 
+    def test_task_account_runs_a_due_task_there_whatever_account_recorded_it(self):
+        self.spare()
+        cfg = json.loads((self.home / "config.json").read_text())
+        (self.home / "config.json").write_text(json.dumps(dict(cfg, fallback_accounts=[], task_account=str(self.home / "spare"))))
+        self.env.update(AGENT_REMINDER_TASK_APPROVAL="auto")
+        self.agent_closes_its_own()
+        self.task()
+        self.run_r("notify")
+        self.wait_sent(1)
+        self.carries_end()
+        self.assertEqual(self.accounts(), ["spare"])
+
     def test_a_task_put_aside_starts_on_a_fallback_account_set_later_in_a_new_conversation(self):
         self.env.update(AGENT_REMINDER_TASK_APPROVAL="auto", FAKE_LIMIT="weekly", FAKE_LIMIT_ON=".claude")
         self.task()

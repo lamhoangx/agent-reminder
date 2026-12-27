@@ -39,6 +39,7 @@ Contents: 1. Install · 2. Store and logs · 3. Hooks · 4. Tracking waiting con
   `model` (the default model: the conversations due tasks start, and where a refused turn goes; without it Claude Code's `model`
   setting, which `/model <name>` typed in any conversation overwrites for all), `fallback_models` (what follows when the turn's
   model is refused, see `MODEL_REFUSED`: default the default model, then `["opus", "sonnet"]`; `[]` turns it off),
+  `task_account` (config dir every due task's new conversation starts on; default none: the dir the task was recorded in),
   `fallback_accounts` (config dirs a turn may run on while its own account is at its usage limit; default none, section 6) and
   `lang` (`vi`: Telegram messages in Vietnamese; default English). `routes.json`: per-repo channels (section 7).
 - `away.json`: exists while away mode is on (section 4).
