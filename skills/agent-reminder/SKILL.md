@@ -85,6 +85,8 @@ The `SessionStart` hook runs when a new session opens or on `/clear`, only in se
 No task runs before the user picks "Run". Scheduled runs skip this whole section (section 7).
 ## 3. Run, snooze, drop
 - Snooze: `reminder.py snooze AR7 --due "16:30" --note "<reason>"`.
+  - A task that runs by itself or from the phone also gives `--why "<what blocks it, one sentence>"` and, when the user has something to do, `--todo "<that>"`: the run ends there and the phone message is made of these two. `done` takes `--todo` too.
+  - Every message to the phone says what it is about, what is wrong and what to do.
 - Drop: `reminder.py cancel AR7 --note "<reason>"`.
 - Run: right away, `reminder.py open AR7`. It opens a new tab whose first message is `/agent-reminder run AR7: <title>`; that tab runs the task and this conversation goes on with its own work. Never run the task here.
   - VS Code (Claude Code extension): a new Claude Code tab opens with that message in its box. A link never sends on its own: tell the user in one line to press Enter in the new tab.

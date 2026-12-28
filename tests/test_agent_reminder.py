@@ -790,7 +790,7 @@ class Codes(unittest.TestCase):
         out = self.run_r("notify", "--dry-run").stdout
         self.assertIn("<blockquote>Which database?\n1. Postgres\n2. SQLite &lt;file&gt;</blockquote>", out)
         self.assertIn("<blockquote>Which extras? <i>(pick one or more)</i>\n1. Auth\n2. Cache</blockquote>", out)
-        self.assertIn("· asks you ·", out)
+        self.assertIn("• Problem: asks you · waiting ", out)
 
     def wait_min(self, sid, mins, reminded_min=(), **more):
         self.ask(sid, "Chọn A hay B?")
@@ -809,10 +809,12 @@ class Codes(unittest.TestCase):
         first, again = out.split("⏳ <b>Still waiting</b> (1)")
         self.assertIn("⏳ <b>Waiting for your answer</b> (1)", first)
         self.assertIn("💬 <b>AR? (%s…)</b>" % ("N" * 47), first)
-        self.assertIn("· asks you · 6 minutes · stop /done_AR?\n<blockquote>Chọn A hay B?</blockquote>", first)
+        self.assertIn("• Problem: asks you · waiting 6 minutes:\n<blockquote>Chọn A hay B?</blockquote>\n"
+                      "• To do: reply with your answer · stop /done_AR?", first)
         self.assertNotIn("blockquote", again)
-        self.assertIn("· 46 minutes · last reminder · stop /done_AR?", again)
-        self.assertLessEqual(len(out.strip().splitlines()), 10)
+        self.assertIn("◦ Problem: waiting 46 minutes for your answer · last reminder: ", again)
+        self.assertIn("◦ To do: reply with your answer · stop /done_AR?", again)
+        self.assertLessEqual(len(out.strip().splitlines()), 16)
 
     def test_reminder_steps_come_from_the_config(self):
         """config.json "remind_after_min": fewer, later reminders on one machine; a wrong value keeps the default."""
@@ -823,7 +825,7 @@ class Codes(unittest.TestCase):
         self.wait_min("young111", 11)
         self.assertIn("Waiting for your answer", self.run_r("notify", "--dry-run").stdout)
         self.wait_min("young111", 61, reminded_min=(50,))                             # the second is the last one
-        self.assertIn("· last reminder ·", self.run_r("notify", "--dry-run").stdout)
+        self.assertIn("· last reminder:", self.run_r("notify", "--dry-run").stdout)
         self.wait_min("young111", 200, reminded_min=(190, 140))
         self.assertEqual(self.run_r("notify", "--dry-run").stdout, "")                # no third
         cfg.write_text(json.dumps({"remind_after_min": "soon"}))
@@ -875,7 +877,7 @@ class Codes(unittest.TestCase):
             f.write(json.dumps({"type": "custom-title", "customTitle": "Login crash 3.2.0"}) + "\n")
         self.assertTrue(self.run_r("list").stdout.startswith("AR1 (Login crash 3.2.0) re-check crashes (due "))
         self.assertEqual(json.loads(self.run_r("show", "AR1", "--json").stdout)[0]["conversation"], "Login crash 3.2.0")
-        self.assertIn("<b>AR1 (Login crash 3.2.0)</b> · re-check crashes", self.run_r("notify", "--dry-run").stdout)
+        self.assertIn("<b>AR1 (Login crash 3.2.0)</b>\n• About: re-check crashes\n", self.run_r("notify", "--dry-run").stdout)
         self.assertIn("AR1 (Login crash 3.2.0) snoozed until", self.run_r("snooze", "AR1", "--due", "+1h").stdout)
         self.assertIn("AR1 (Login crash 3.2.0) → done: re-check crashes", self.run_r("done", "AR1", "--result", "0").stdout)
 
@@ -887,7 +889,7 @@ class Codes(unittest.TestCase):
     def test_telegram_message_has_tappable_done(self):
         self.run_r("add", "--title", "đến hạn", "--due", "now", "--run", "x")
         out = self.run_r("notify", "--dry-run").stdout
-        self.assertIn("<b>AR1</b> · đến hạn", out)
+        self.assertIn("<b>AR1</b>\n• About: đến hạn\n", out)
         self.assertIn("/done_AR1", out)
 
 
@@ -1246,6 +1248,9 @@ if "--session-id" in argv:
     open(home + "/projects/p/%s.jsonl" % sid, "w").write(json.dumps({"type": "user", "cwd": os.getcwd()}) + "\\n")
 print(json.dumps({"type": "result", "is_error": False, "result": reply, "permission_denials": json.loads(os.environ.get("FAKE_DENIED", "[]"))}))
 '''
+
+
+THREE = "\n- About: the report\n- Problem: none\n- To do: nothing"   # what a reply written for the phone has
 
 
 class Phone(HookCase):
@@ -1713,7 +1718,7 @@ class Phone(HookCase):
         ask = lambda command: self.start("PermissionRequest", tool_name="Bash", tool_input={"command": command, "description": "Do it"})
         self.assertEqual(self.finish(ask("curl -s https://x/a.json | head -c 100"))["hookSpecificOutput"]["decision"], {"behavior": "allow"})
         self.assertNotIn("allowed", self.waiting()["runs"]["aaaa1111"])
-        for n, (command, why) in enumerate((("rm x", "⚠️ <b>This step: deletes</b>"), ("frobnicate x", "could not be checked that this only reads\n")), 1):
+        for n, (command, why) in enumerate((("rm x", "⚠️ <b>This step: deletes</b>"), ("frobnicate x", "could not be checked that this only reads")), 1):
             p = ask(command)
             msg = self.wait_sent(n)[n - 1]                                    # the first message is about rm: the read sent none
             self.assertIn(why, msg[1])
@@ -1790,16 +1795,16 @@ class Phone(HookCase):
         self.once()
         stop = lambda text: self.run_r("track", stdin=json.dumps(
             {"hook_event_name": "Stop", "session_id": "aaaa1111", "last_assistant_message": text})).stdout
-        self.assertEqual(stop("Done, 12 tests pass."), "")
-        self.assertEqual(stop("Done.\n❓ Which account is yours?"), "")               # only the user knows
+        self.assertEqual(stop("Done, 12 tests pass." + THREE), "")
+        self.assertEqual(stop("Done." + THREE + "\n❓ Which account is yours?"), "")               # only the user knows
         for _ in range(3):
             self.assertEqual(json.loads(stop("Fixed A.\nShould I fix B too?"))["decision"], "block")
-        self.assertEqual(stop("Should I fix B too?"), "")                             # no endless loop
+        self.assertEqual(stop("Fixed B." + THREE + "\nShould I fix B too?"), "")      # no endless loop
 
     def test_without_the_setting_a_phone_turn_decides_nothing(self):
         self.phone_turn()
         self.assertEqual(self.run_r("track", stdin=json.dumps(
-            {"hook_event_name": "Stop", "session_id": "aaaa1111", "last_assistant_message": "Go on?"})).stdout, "")
+            {"hook_event_name": "Stop", "session_id": "aaaa1111", "last_assistant_message": "Built." + THREE + "\nGo on?"})).stdout, "")
 
     def test_what_still_asks_in_an_approved_turn(self):
         rem = load("reminder")
@@ -1962,12 +1967,12 @@ class Phone(HookCase):
         self.conversation()
         self.assertIn("đã chuyển", self.say("AR1 gửi đi"))
         (msg,) = self.wait_sent(1)
-        self.assertIn("đã làm tiếp theo lời bạn", msg[1])
+        self.assertIn('• Việc: lời bạn nhắn "AR1 gửi đi" · <code>else</code>\n• Vấn đề: Claude không ghi', msg[1])
         self.assertIn("Write the reply in Vietnamese", " ".join(self.calls()[0]["argv"]))
         self.phone_turn()
         p = self.permission()
         msg = self.wait_sent(2)[1]
-        self.assertIn("xin quyền\n\n<b>Push the branch</b>\n• Chạy lệnh trên máy này\n⚠️ <b>Bước này có: push / publish</b>", msg[1])
+        self.assertIn("• Cần làm: bấm Cho phép hoặc Từ chối, hoặc reply cách làm khác (= từ chối)\n\n<b>Push the branch</b>\n• Chạy lệnh trên máy này\n⚠️ <b>Bước này có: push / publish</b>", msg[1])
         self.assertIn("Cho phép hết lượt này", json.loads(msg[3])[1][0]["text"])
         self.assertIn("đã cho phép", self.run_r("answer", re.search(r"ar:(AR\d+):all", msg[3]).group(1), "--pick", "all").stdout)
         self.finish(p)
@@ -2024,7 +2029,7 @@ class Phone(HookCase):
         self.phone_turn()
         stop = lambda text: self.run_r("track", stdin=json.dumps(
             {"hook_event_name": "Stop", "session_id": "aaaa1111", "last_assistant_message": text})).stdout
-        self.assertEqual(stop("Sent.\n- to the team\n  - 3 people\nSend the next one too?"), "")
+        self.assertEqual(stop("Sent." + THREE + "\n- to the team\n  - 3 people\nSend the next one too?"), "")
         for _ in range(2):
             out = json.loads(stop(self.PARAGRAPH))
             self.assertEqual(out["decision"], "block")
@@ -2544,7 +2549,7 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.run_r("notify")
         (call,) = self.wait_sent(1)
         self.assertEqual((call[0], call[2]), ("--html", "--buttons"))
-        self.assertIn("⏰ <b>AR1</b>\n• Re-check crashes\n", call[1])
+        self.assertIn("⏰ <b>AR1</b>\n• About: Re-check crashes\n", call[1])
         self.assertIn("Count the crashes. Pass: 0.", call[1])
         rows = json.loads(call[3])
         self.assertEqual([[b["callback_data"] for b in row] for row in rows],
@@ -2619,8 +2624,8 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.assertIn("approved follow-up task AR1", call["prompt"])
         self.assertIn("Count the crashes. Pass: 0.", call["prompt"])
         self.assertNotIn("can no longer be opened", call["prompt"])
-        self.assertTrue(result.startswith("▶️ <b>AR1</b>\n• Re-check crashes\n• <code>repo</code> · ran the follow-up task\n"), result)
-        self.assertIn("✅ The task is done.", result)
+        self.assertTrue(result.startswith("▶️ <b>AR1</b>\n• About: Re-check crashes · <code>repo</code>\n"
+                                          "• Problem: none. The task is done\n• To do: "), result)
         t = self.tasks()[0]
         self.assertEqual(t["status"], "done")
         self.assertNotIn("phone_run", t)
@@ -2629,6 +2634,42 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         second = self.wait_sent(3) and self.calls()[1]["argv"]
         self.assertEqual(second[second.index("--resume") + 1], argv[argv.index("--session-id") + 1])
 
+    def test_a_run_that_postpones_its_task_sends_the_three_lines_alone(self):
+        """28/12/2026: the run ends at its own snooze (cmd_guard), so the message read "(no text in the reply)"."""
+        self.env.update(FAKE_REPLY="", AGENT_REMINDER_TASK_APPROVAL="auto")
+        self.task()
+        self.agent_does("claim AR1", "snooze AR1 --due +2d --why 'the report is not on the server yet' --note 'two pages checked'")
+        self.run_r("notify")
+        msg = self.wait_sent(1)[0][1]
+        lines = msg.splitlines()
+        self.assertEqual(lines[:3], ["⏸ <b>AR1</b>", "• About: Re-check crashes · <code>repo</code>",
+                                     "• Problem: the report is not on the server yet"], msg)
+        self.assertTrue(lines[3].startswith("• To do: nothing yet, it is checked again by itself "), msg)
+        self.assertEqual(len(lines), 4, msg)
+
+    def test_a_task_run_cannot_postpone_without_saying_why(self):
+        self.env.update(AGENT_REMINDER_TASK_APPROVAL="auto")
+        self.task()
+        self.agent_does("claim AR1", "snooze AR1 --due +2d --note x")
+        self.run_r("notify")
+        self.wait_sent(1)
+        self.assertNotEqual(self.tasks()[0]["history"][-1]["ev"], "snoozed")
+
+    def test_what_the_user_still_has_to_do_is_the_to_do_line(self):
+        self.env.update(FAKE_REPLY="", AGENT_REMINDER_TASK_APPROVAL="auto")
+        self.task()
+        self.agent_does("claim AR1", "done AR1 --result 'OK: built' --todo 'try it on the phone'")
+        self.run_r("notify")
+        self.assertIn("• To do: try it on the phone\n", self.wait_sent(1)[0][1])
+
+    def test_a_reply_with_its_own_three_lines_gets_no_second_set(self):
+        rem = load("reminder")
+        e = {"session": "aaaa1111", "title": "Report", "repo": "repo"}
+        msg = rem.phone_message(1, e, "Sent.\n- About: the report\n- Problem: none\n- To do: nothing")
+        self.assertEqual((msg.count("About:"), msg.count("Problem:"), msg.count("To do:")), (1, 1, 1), msg)
+        self.assertFalse(rem.lacks_parts("x\n- **Việc**: a\n• Vấn đề : b\nCần làm: c"))
+        self.assertTrue(rem.lacks_parts("x\n- Việc: a\n- Vấn đề: b"))
+
     def test_a_message_about_a_run_shows_the_whole_title(self):
         """25/12/2026: the head of a failed run was "⚠️ AR300 (" and the title cut at 48 characters: the title stood where a
         conversation name goes and was cut like one, so the message did not say which task it was."""
@@ -2636,12 +2677,12 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         t = {"id": 300, "title": title, "status": "pending", "due": rem.now().isoformat(),
              "origin": {"title": "Release 3.2.0", "repo": "repo"}}
         self.assertGreater(len(title), rem.NAME_MAX)
-        head = ["<b>AR300 (Release 3.2.0)</b>", "• " + title]
+        head = ["<b>AR300 (Release 3.2.0)</b>", "• About: " + title]
         failed = rem.phone_message(300, {"session": "aaaa1111", "title": title, "repo": "repo"}, "boom", ok=False, task=t).splitlines()
-        self.assertEqual(failed[:3], ["⚠️ " + head[0], head[1], "• <code>repo</code> · could not run the task"])
+        self.assertEqual(failed[:3], ["⚠️ " + head[0], head[1] + " · <code>repo</code>", "• Problem: could not run the task: boom"])
         self.assertEqual(rem.task_message(t, rem.now())[0].splitlines()[:2], ["⏰ " + head[0], head[1]])   # as its due message
         held = rem.held_message(300, {"session": "aaaa1111", "title": title, "repo": "repo"}, "5-hour limit", rem.now(), t)
-        self.assertEqual(held.splitlines()[:2], ["💤 " + head[0], head[1]])
+        self.assertEqual(held.splitlines()[:2], ["💤 " + head[0], head[1] + " · <code>repo</code>"])
 
     def test_failed_run_goes_back_to_pending_and_can_be_run_again(self):
         self.task()
@@ -2651,8 +2692,8 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.run_r("answer", "AR1", "--pick", "run")
         result = self.wait_sent(2)[1][1]
         self.assertIn("could not run the task", result)
-        self.assertTrue(result.endswith("\n\n👉 Still open: reply \"run\" to try again, or tap /done_AR1 if it is done."), result)
-        self.assertEqual(result.count("👉"), 1)                               # one next step, not "reply to go on" as well
+        self.assertIn('• To do: reply "run" to try again, or tap /done_AR1 if it is done', result)
+        self.assertEqual((result.count("• To do:"), result.count("👉")), (1, 0))   # one next step
         t = self.tasks()[0]
         self.assertEqual(t["status"], "pending")
         self.assertTrue(t["phone_asked_at"] and "claimed" not in t and "phone_run" not in t)
@@ -2660,7 +2701,7 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.env["FAKE_REPLY"] = "Fine."
         self.agent_does("claim AR1", "done AR1 --result OK")
         self.run_r("say", "--text=chạy lại", "--replied=⏰ AR1 · Re-check crashes")
-        self.assertIn("ran the follow-up task", self.wait_sent(3)[2][1])
+        self.assertIn("• Problem: none. The task is done", self.wait_sent(3)[2][1])
         time.sleep(0.5)
         self.assertEqual(len(self.wait_sent(3)), 3)                            # the run's own `done`: its result is the message
 
@@ -2680,7 +2721,7 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.run_r("claim", "AR1")
         self.assertIn("Told the phone", self.run_r("done", "AR1", "--result", "OK: 0 crashes").stdout)
         msg = self.wait_sent(3)[2][1]
-        self.assertTrue(msg.startswith("✅ <b>AR1</b>\n• Re-check crashes\n• <code>repo</code> · done at the computer, after the run that failed at "), msg)
+        self.assertTrue(msg.startswith("✅ <b>AR1</b>\n• About: Re-check crashes · <code>repo</code>\n• Problem: none any more: done at the computer, after the run that failed at "), msg)
         self.assertTrue(msg.endswith("\n\nOK: 0 crashes"), msg)
 
     def test_a_task_a_usage_limit_stopped_is_taken_over_at_the_computer(self):
@@ -2726,7 +2767,7 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.assertIn("Told the phone", self.run_r("cancel", "AR2", "--note", "not needed").stdout)
         sent = self.wait_sent(3)
         self.assertEqual(len(sent), 3)
-        self.assertTrue(sent[2][1].startswith("🗑 <b>AR2</b>\n• Second\n• <code>repo</code> · dropped at the computer, after the run that failed at "), sent[2][1])
+        self.assertTrue(sent[2][1].startswith("🗑 <b>AR2</b>\n• About: Second · <code>repo</code>\n• Problem: none any more: dropped at the computer, after the run that failed at "), sent[2][1])
         self.task("Third")                                                    # never failed on the phone: nothing to correct there
         self.assertNotIn("Told the phone", self.run_r("done", "AR3", "--result", "OK").stdout)
 
@@ -2753,7 +2794,7 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.assertIn("Told the phone", self.run_r("done", "AR1", "--result", "OK: 0 crashes").stdout)
         args = self.wait_sent(3)[2]
         self.assertEqual(args[:3], ["--edit", "77@-1001", "--html"])
-        self.assertTrue(args[3].startswith("✅ <b>AR1</b>\n• Re-check crashes\n") and args[3].endswith("\n\nOK: 0 crashes"), args[3])
+        self.assertTrue(args[3].startswith("✅ <b>AR1</b>\n• About: Re-check crashes · <code>repo</code>\n") and args[3].endswith("\n\nOK: 0 crashes"), args[3])
         time.sleep(0.3)
         self.assertEqual(len(self.wait_sent(3)), 3)                            # and no second message
         self.assertIn("via=closed:edit ids=[1]", (self.home / "notify.log").read_text())
@@ -2766,7 +2807,7 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.assertIn("Told the phone", self.run_r("cancel", "AR1", "--note", "not needed").stdout)
         (args,) = self.wait_sent(3)[2:]
         self.assertEqual(args[0], "--html")
-        self.assertTrue(args[1].startswith("🗑 <b>AR1</b>\n• Re-check crashes\n"), args[1])
+        self.assertTrue(args[1].startswith("🗑 <b>AR1</b>\n• About: Re-check crashes · <code>repo</code>\n"), args[1])
         log = (self.home / "notify.log").read_text()
         self.assertIn("via=closed:edit ids=[1] sessions=[] ok=False message to edit not found", log)
         self.assertIn("via=closed ids=[1] sessions=[] ok=True", log)
@@ -2797,7 +2838,7 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.typed_in("cccc3333")
         args = self.wait_sent(2)[1]                                           # the hook itself does not wait for it
         self.assertEqual(args[:3], ["--edit", "77@-1001", "--html"])
-        self.assertTrue(args[3].startswith("✅ <b>No longer waiting</b> (1)\n\n💬 <b>AR1 (Weekly report)</b>\n"), args[3])
+        self.assertTrue(args[3].startswith("✅ <b>No longer waiting</b> (1) · nothing to do\n\n💬 <b>AR1 (Weekly report)</b>\n"), args[3])
         self.assertRegex(args[3], r"• <code>else</code> · answered at the computer at \d\d:\d\d\n<blockquote>Send report 1\?</blockquote>$")
         self.assertNotIn("/done_AR1", args[3])                                # nothing is left to do about it
         self.assertNotIn("👉", args[3])
@@ -2874,7 +2915,7 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         self.assertEqual(self.tasks()[0]["status"], "pending")                 # the paragraph was refused, so nothing after it ran
         self.agent_does("claim AR1", "done AR1 --result '%s'" % self.LISTED)
         self.run_r("say", "--text=run", "--replied=⏰ AR1 · Re-check crashes")
-        self.assertIn("\n\nOK: 0 crashes\n• release 3.2.0\n   ◦ 24 hours of data\n", self.wait_sent(3)[2][1])
+        self.assertIn("\n\nOK: 0 crashes\n• release 3.2.0\n   ◦ 24 hours of data", self.wait_sent(3)[2][1])
         self.assertEqual(self.tasks()[0]["status"], "done")
 
     def test_run_twice_is_refused_while_it_runs(self):
@@ -2991,7 +3032,7 @@ class PhoneRoute(HookCase):
         self.assertIn("via=task:repo-x", (self.home / "notify.log").read_text())
         self.agent_does("claim AR1", "done AR1 --result OK")
         self.run_r("answer", "AR1", "--pick", "run")
-        self.assertIn("ran the follow-up task", self.routed(2)[1][2])          # the result comes back on the same bot
+        self.assertIn("• Problem: none. The task is done", self.routed(2)[1][2])   # the result comes back on the same bot
         self.assertEqual(self.default_sent(), [])
 
     def test_a_task_elsewhere_stays_on_the_default_bot(self):
