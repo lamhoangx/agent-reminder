@@ -2895,7 +2895,10 @@ PHONE_NOTE = (
     "with one question, on its own line: the answer comes as their "
     "next message. Permission requests reach their phone with Allow / Deny buttons. They decide from one sentence and do not "
     "read code, so give it with every step that runs a command or code or changes a file: in {lang}, in everyday words, what the "
-    "step is for, and what it changes, deletes or sends and where, or that it only reads. For Bash that sentence is the "
+    "step is for, and what it changes, deletes or sends and where, or that it only reads. No technical term and no figure of "
+    "speech, translated ones included: say what it means for them (not 'fast-forward only' but 'does not overwrite your own "
+    "edits'). The first step that does more than read also names everything else this turn will change or send out, and where: "
+    "one Allow may run all of it without asking again. For Bash that sentence is the "
     "`description`; before any other tool write it as plain text in the same message. Finish the work inside this turn: the "
     "process ends with the reply, so nothing may be left running in the background. Write the reply in {lang}.")
 TASK_NOTE = (
@@ -3418,8 +3421,9 @@ def hold_folder():
 SEND_BACK_MAX = 3   # requests of one turn sent back for their reason
 SAY_WHY = (
     "This was not refused and the user has not seen it. They decide on their phone from one sentence and do not read code, "
-    "and this request came without one. Write that sentence now as plain text, in the language of your reply: what this step is for, and "
-    "what it changes, deletes or sends and where, or that it only reads. Then make the same call again in the same message.")
+    "and this request came without one. Write that sentence now as plain text, in the language of your reply, in everyday words with "
+    "no technical term and no figure of speech: what this step is for, and what it changes, deletes or sends and where, or that it "
+    "only reads; and what else this turn will still change or send out. Then make the same call again in the same message.")
 
 
 def send_back(sid, request):
