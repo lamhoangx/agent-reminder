@@ -8,7 +8,7 @@ Nhắc việc cho AI agent trong [Claude Code](https://claude.com/claude-code). 
 
 ## Làm được gì
 
-- **Việc chờ.** Agent xong một việc mà kết quả chỉ kiểm được sau (log ngày mai, CI, rollout, bạn thử trên máy) thì ghi lại kèm đủ ngữ cảnh. Tới hạn, phiên mới mở sẽ hỏi bạn **Chạy / Hoãn / Bỏ**, sau khi làm xong việc của chính nó. Bạn chưa duyệt thì không có gì chạy.
+- **Việc chờ.** Kết quả quan trọng mà chưa có ngay (số liệu thật, đưa lên production, chờ người khác trả lời) thì agent ghi lại kèm đủ ngữ cảnh. Việc đã qua test là xong, không hẹn kiểm lại. Tới hạn, phiên mới mở sẽ hỏi bạn **Chạy / Hoãn / Bỏ**, sau khi làm xong việc của chính nó. Bạn chưa duyệt thì không có gì chạy.
 - **Conversation đang chờ bạn.** Conversation dừng lại hỏi bạn (câu hỏi, hộp chọn, xin quyền) mà bạn chưa trả lời. Phiên mới mở sẽ nhắc bằng một danh sách ngắn ở cuối, mỗi conversation một dòng, khi đã xong việc của chính nó, không chen vào giữa lúc đang làm.
 - **Mỗi mục một mã**, luôn kèm tên conversation: `AR7 (Sửa lỗi đăng nhập)`. Nói "AR7 xong" trong phiên nào cũng đóng được.
 - **Điện thoại (tuỳ chọn).** Nhắc qua Telegram khi không mở phiên nào, và trả lời từ điện thoại (chế độ vắng mặt).
@@ -38,7 +38,7 @@ Trong `$CLAUDE_CONFIG_DIR` (mặc định `~/.claude`). Chạy lại bao nhiêu 
 - Symlink `skills/agent-reminder` và `agents/agent-reminder-manager.md` về repo này.
 - Thêm 8 hook vào `settings.json` (bản cũ lưu ở `settings.json.bak-agent-reminder`): `SessionStart`, `Stop`, `UserPromptSubmit`, `SessionEnd`, `PreToolUse` và `PostToolUse` cho `AskUserQuestion`, `Notification`, `PermissionRequest`.
 - Thêm một khối 4 luật có đánh dấu vào `CLAUDE.md`:
-  - ghi việc chờ khi kết quả chỉ kiểm được sau;
+  - chỉ ghi việc chờ khi kết quả quan trọng chưa có, không hẹn kiểm lại việc đã qua test;
   - dùng skill này thay cho cloud agent khi bạn nói "chiều kiểm tra lại";
   - làm theo dòng `[agent-reminder]` lúc mở phiên;
   - lượt nào chờ bạn quyết thì kết thúc bằng một câu hỏi rõ ràng.

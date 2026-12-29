@@ -1,6 +1,6 @@
 ---
 name: agent-reminder
-description: Reminders for AI agent work, shared by every Claude Code session on this machine - (1) follow-up tasks - record work to do or re-check later so another session picks it up when due, the user approves Run / Snooze / Drop; (2) conversations stopped waiting for the user's answer - hooks track them, optional push to the phone (Telegram) when a notify command is set up. Use when the user says "check this again this afternoon", "verify tomorrow", "remind me…", "note it for later", "follow up", "any follow-up tasks left", "/agent-reminder", "snooze / drop AR7", "AR7 done", "done AR7", "stop reminding AR7", "which conversations are waiting for me" (also in Vietnamese: "chiều kiểm tra lại", "mai nhắc tôi", "AR7 xong", "thôi nhắc AR7"); when the session-start context has an [agent-reminder] line; and on your own right after finishing something whose result can only be checked later (logs or numbers tomorrow, a sync / rollout taking effect, CI or a build, the user trying it on a device). Preferred over the schedule skill (cloud agent) unless the user explicitly wants a cloud agent to run it. Not for notes or to-do lists that belong to another app or bot.
+description: Reminders for AI agent work, shared by every Claude Code session on this machine - (1) follow-up tasks - record work to do or re-check later so another session picks it up when due, the user approves Run / Snooze / Drop; (2) conversations stopped waiting for the user's answer - hooks track them, optional push to the phone (Telegram) when a notify command is set up. Use when the user says "check this again this afternoon", "verify tomorrow", "remind me…", "note it for later", "follow up", "any follow-up tasks left", "/agent-reminder", "snooze / drop AR7", "AR7 done", "done AR7", "stop reminding AR7", "which conversations are waiting for me" (also in Vietnamese: "chiều kiểm tra lại", "mai nhắc tôi", "AR7 xong", "thôi nhắc AR7"); when the session-start context has an [agent-reminder] line; and on your own only when a result that matters does not exist yet (live numbers the user decides on, a production rollout or published content no test covers, a step that waits for someone else), never to check again work whose tests already pass. Preferred over the schedule skill (cloud agent) unless the user explicitly wants a cloud agent to run it. Not for notes or to-do lists that belong to another app or bot.
 ---
 # agent-reminder: reminders for AI agent work
 Two things get reminded:
@@ -28,9 +28,13 @@ With `"task_approval": "auto"` there is no tap: a due task starts by itself, one
 ## 1. Recording a follow-up task
 When:
 - The user asks: "check this again this afternoon", "remind me tomorrow to verify", "pick this up later".
-- On your own, right after finishing something whose result can only be checked later: logs or numbers tomorrow, a sync / rollout / cache expiry, CI or a build, the user trying it on a device, someone else's answer. Then tell the user in one line:
+- On your own, only when a result that matters does not exist yet: live numbers the user decides on, a production rollout or published content no test covers, a step that waits for someone else. Then tell the user in one line:
   `Recorded follow-up task AR7 (<conversation name>), due 15:00 today: <title>. Tell me to drop it if you do not need it.`
 - Something you can check right now: check it now, do not record it.
+- **Never to check again what is already checked** (user 29/12/2026: re-checks were put off to the next day for work whose tests
+  had all passed; 55 of 94 such tasks were due the next day, and most just said "pass"). Tests pass, or a trial run or a
+  read-only check just now shows it works: the work is done, say so and record nothing. "Not seen in real use yet" is not a
+  reason. A question that reading code or a log answers is answered now. A check that passes does not record another one.
 ```bash
 python3 ~/.claude/skills/agent-reminder/scripts/reminder.py add \
   --title "Re-check crashes of release 3.2.0 after 24 hours" \

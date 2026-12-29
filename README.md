@@ -8,7 +8,7 @@ Reminders for AI agents in [Claude Code](https://claude.com/claude-code). Work a
 
 ## What it does
 
-- **Follow-up tasks.** The agent finishes something that can only be checked later (tomorrow's logs, CI, a rollout, a test on your device) and records a task with its full context. When the task is due, the next session asks you **Run in a new tab / Snooze / Drop**, once its own work is done. Nothing runs without your approval.
+- **Follow-up tasks.** When a result that matters does not exist yet (live numbers, a production rollout, someone else's answer), the agent records a task with its full context. Work whose tests pass is done and gets no re-check. When the task is due, the next session asks you **Run in a new tab / Snooze / Drop**, once its own work is done. Nothing runs without your approval.
 - **Conversations waiting for you.** A conversation stopped on a question, a choice box or a permission prompt, and you have not answered. The next session tells you in a short list, one line per conversation, at the end of its own work, never in the middle of it.
 - **One code per item**, always shown with its conversation name: `AR7 (Fix login crash)`. Say "AR7 done" in any session to close it.
 - **Your phone (optional).** Telegram reminders while no session is open, and answers to prompts from your phone (away mode).
@@ -36,7 +36,7 @@ In `$CLAUDE_CONFIG_DIR` (default `~/.claude`). You can run it again at any time.
 - Symlinks `skills/agent-reminder` and `agents/agent-reminder-manager.md` to this repository.
 - Adds 8 hooks to `settings.json` (backup: `settings.json.bak-agent-reminder`): `SessionStart`, `Stop`, `UserPromptSubmit`, `SessionEnd`, `PreToolUse` and `PostToolUse` for `AskUserQuestion`, `Notification`, `PermissionRequest`.
 - Adds a marked block of 4 rules to `CLAUDE.md`:
-  - record a task when a result can only be checked later;
+  - record a task only when a result that matters does not exist yet, not to re-check work whose tests pass;
   - use this skill instead of cloud agents for "check back this afternoon";
   - act on the `[agent-reminder]` line at session start;
   - end a turn that waits for you with a clear question.
