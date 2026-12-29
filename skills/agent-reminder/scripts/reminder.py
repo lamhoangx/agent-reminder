@@ -2608,14 +2608,15 @@ def always_words(options):
 
 def remote_messages(e):
     """Telegram messages (HTML, inline buttons) of an away-mode ask: one for a permission, one per question.
-    Button data is ar:<target>:<pick>; a reply to the message answers with text (the bot finds the target
-    as the first AR code of the message)."""
+    Button data is ar:<target>:<pick>; a reply to the message answers with text (said_target finds the target: the
+    first AR code of the message, or the last line of a numbered request of a task)."""
     c, r = code(e["code_id"]), e["remote"]
     about = about_wait(e)
     head = lambda tag, icon: "%s <b>%s</b>" % (icon, tg_label(tag, conv_name(e)))
     if r.get("parent"):
-        # The request id in parentheses routes text replies, just like callback data.
-        head = lambda tag, icon: "%s <b>%s · %s #%d</b> (%s)" % (icon, r["parent"], L("Permission", "Xin quyền"), r["number"], tag)
+        # Only the task's code in the title: with the request's own code beside it the user asked which of the two the task
+        # was (29/12/2026). That code still routes a text reply (said_target), from the last line.
+        head = lambda tag, icon: "%s <b>%s · %s #%d</b>" % (icon, r["parent"], L("Permission", "Xin quyền"), r["number"])
     if r.get("reply"):
         tail = r.get("message") or ""
         text = "\n".join([head(c, "💬")] + brief(about, L("stopped to ask you", "đang dừng để hỏi bạn"),
@@ -2635,7 +2636,8 @@ def remote_messages(e):
                          ([L("• ♾ Always allow also allows from now on: %s", "• ♾ Luôn cho phép: từ giờ cho luôn %s")
                            % tg(always_words(r["always"]))] if r.get("always") else []) +
                          ([L("• Run approves this whole piece of work; deleting, pushing and sending still ask.",
-                             "• Cho chạy là duyệt cả việc này; xoá, push, gửi ra ngoài vẫn hỏi riêng.")] if r.get("first") else []))
+                             "• Cho chạy là duyệt cả việc này; xoá, push, gửi ra ngoài vẫn hỏi riêng.")] if r.get("first") else []) +
+                         (["<i>%s</i>" % (L("reply code: %s", "mã trả lời: %s") % c)] if r.get("parent") else []))
         buttons = [[{"text": L("✅ Allow", "✅ Cho phép"), "callback_data": "ar:%s:allow" % c},
                     {"text": L("⛔ Deny", "⛔ Từ chối"), "callback_data": "ar:%s:deny" % c}]]
         if r.get("first"):
@@ -2873,6 +2875,8 @@ PHONE_REPLY_MAX = 3300 # how much of the reply the Telegram message carries (Tel
 NOT_ABOUT_AN_AR = 4    # exit status of `say`: the bot treats the message as any other
 
 SAID_CODE = re.compile(r"(?<![\w/])%s\d+(?:\.\d+)?\b" % CODE_PREFIX, re.I)
+REQUEST_HEAD = re.compile(r"🔐 AR\d+ · (?:Permission|Xin quyền) #\d+(?: \((AR\d+)\))?")   # the code in it: sent before 29/12/2026
+REQUEST_CODE = re.compile(r"^(?:reply code|mã trả lời): (AR\d+)$", re.M)         # its last line (remote_messages)
 HEAD_CODE = re.compile(r"[^\w\n]*(%s\d+(?:\.\d+)?)\b" % CODE_PREFIX, re.I)   # "💬 AR7 (name)": how our messages start
 DONE_LINK = re.compile(r"/done_(%s\d+)" % CODE_PREFIX, re.I)                  # one per item in a reminder
 OVER_ITEM = re.compile(r"^(?:💬|•) (%s\d+) \(" % CODE_PREFIX, re.M)           # an item that no longer waits has no link (tg_message)
@@ -3018,9 +3022,10 @@ def said_target(text, replied):
     """The code the user's words are for, or None. The message replied to decides; a reminder that lists several
     conversations, or no reply at all, needs the code in the words themselves. Two candidates: ask, never guess."""
     uniq = lambda codes: list(dict.fromkeys(c.upper() for c in codes))
-    child = re.match(r"^🔐 AR[0-9]+ · (?:Permission|Xin quyền) #[0-9]+ \((AR[0-9]+)\)", replied)
+    request = REQUEST_HEAD.match(replied)
+    child = request and (request.group(1) or (REQUEST_CODE.findall(replied) or [None])[-1])   # last: Claude's words come above it
     if child:
-        return child.group(1)
+        return child
     own, head = uniq(SAID_CODE.findall(text)), HEAD_CODE.match(replied)
     # A reminder changed to "no longer waiting" is still replied to, to go on in that conversation: its items, when no link is left.
     shown = uniq(DONE_LINK.findall(replied)) or uniq(OVER_ITEM.findall(replied)) or ([head.group(1).upper()] if head else [])

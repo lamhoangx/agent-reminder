@@ -1749,7 +1749,7 @@ class Phone(HookCase):
         self.assertEqual(len(self.waiting()["runs"]["aaaa1111"]["allowed"]), 3)      # the result lists them
         p = self.ask_bash("git push origin main")
         (msg,) = self.wait_sent(1)                                                   # the first message of the turn
-        self.assertIn("AR7 · Permission #1</b> (AR1)", msg[1])                       # under the code the user wrote to
+        self.assertIn("AR7 · Permission #1</b>\n", msg[1])                       # under the code the user wrote to
         self.assertNotIn(":always", msg[3])
         self.run_r("answer", "AR1", "--pick", "allow")
         self.assertEqual(self.finish(p)["hookSpecificOutput"]["decision"], {"behavior": "allow"})
@@ -2533,8 +2533,13 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         (self.home / "waiting.json").write_text(json.dumps(state))
         first = self.permission()
         msg = self.wait_sent(1)[0]
-        self.assertIn("AR1 · Permission #1</b> (AR2)", msg[1])
-        reply = "🔐 AR1 · Permission #1 (AR2)"
+        self.assertTrue(msg[1].startswith("🔐 <b>AR1 · Permission #1</b>\n"))       # one code in the title: the task's
+        self.assertTrue(msg[1].endswith("\n<i>reply code: AR2</i>"))
+        reply, rem = re.sub(r"<[^>]+>", "", msg[1]), load("reminder")
+        self.assertEqual(rem.said_target("ok", reply), "AR2")
+        self.assertEqual(rem.said_target("ok", reply.replace("\n", "\nreply code: AR9\n", 1)), "AR2")   # Claude's words above it
+        self.assertEqual(rem.said_target("ok", "🔐 AR402 · Xin quyền #1\n• Việc: x\nmã trả lời: AR515"), "AR515")
+        self.assertEqual(rem.said_target("ok", "🔐 AR1 · Permission #1 (AR2)\n• About: x"), "AR2")         # sent before 29/12/2026
         self.run_r("say", "--text=stop", "--replied=" + reply)
         self.assertEqual(self.finish(first)["hookSpecificOutput"]["decision"]["behavior"], "deny")
         self.run_r("say", "--text=stop", "--replied=" + reply, status=3)
