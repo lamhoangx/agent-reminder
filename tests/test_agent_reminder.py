@@ -25,6 +25,7 @@ SCRIPTS = REPO / "skills" / "agent-reminder" / "scripts"
 # there took themselves for a step of that turn (75 failures and 23 errors of 203 tests, 29/12/2026).
 for name in ("AGENT_REMINDER_PHONE", "AGENT_REMINDER_WORKER", "AGENT_REMINDER_ACCOUNT"):
     os.environ.pop(name, None)
+os.environ["AGENT_REMINDER_SUMMARY_MODEL"] = ""   # no test asks a real model what a conversation is about (class About)
 
 
 # A script loaded in this process reads its store and config.json at import: the one a test set, else an empty one,
@@ -2983,6 +2984,139 @@ sys.exit(int(step == "log" and pathlib.Path("offline").exists()))
         for text in ("chạy AR1", "đừng chạy AR1, AR2", "AR1 chạy rồi, AR2 thì sao", "chạy AR1.2, AR2"):
             self.assertIsNone(rem.run_said(text), text)
         self.wait_sent(6)
+
+
+FAKE_SUMMARY = '''#!/usr/bin/python3
+"""claude -p as sum_up runs it: records the call, answers with $FAKE_REPLY ("crash": none)."""
+import json, os, sys
+with open(os.environ["AGENT_REMINDER_HOME"] + "/claude.jsonl", "a") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "prompt": sys.stdin.read(), "account": os.environ.get("CLAUDE_CONFIG_DIR")}) + "\\n")
+if os.environ.get("FAKE_MEANWHILE"):
+    os.system(os.environ["FAKE_MEANWHILE"])
+reply = os.environ["FAKE_REPLY"]
+if reply == "crash":
+    sys.exit("boom")
+print(json.dumps({"type": "result", "is_error": reply.startswith("You've hit"), "result": reply}))
+'''
+
+
+class About(HookCase):
+    """The About line of a waiting conversation sums up what the user typed there (user 30/12/2026: its name, said once more,
+    did not tell which work it was)."""
+
+    LINE = "Chat drafts are lost on Android <reopen>: find the text event"
+
+    calls, waiting = Phone.calls, Phone.waiting
+
+    def setUp(self):
+        super().setUp()
+        cli = self.home / "claude"
+        cli.write_text(FAKE_SUMMARY)
+        cli.chmod(0o755)
+        (self.home / "config.json").write_text(json.dumps({"claude_cmd": str(cli)}))
+        self.env.update(AGENT_REMINDER_SUMMARY_MODEL="haiku", FAKE_REPLY=self.LINE)
+        self.tr = self.home / "t.jsonl"
+        self.typed("the chat screen. Android loses the draft", "is there an event for it?")
+
+    def typed(self, *prompts, more=()):
+        rows = [{"type": "ai-title", "aiTitle": "Chat drafts"}] + [{"type": "user", "message": {"content": x}} for x in prompts]
+        self.tr.write_text("".join(json.dumps(x) + "\n" for x in rows + list(more)))
+
+    def waits(self, minutes=6):
+        self.run_r("track", stdin=json.dumps({"hook_event_name": "Stop", "session_id": "aaaa1111", "cwd": "/x/app",
+                                              "transcript_path": str(self.tr), "last_assistant_message": "Add the event?"}))
+        self.age(minutes)
+
+    def age(self, minutes, **more):
+        w = self.waiting()
+        ago = lambda m: (datetime.now().astimezone() - timedelta(minutes=m)).isoformat()
+        w["sessions"]["aaaa1111"].update(since=ago(minutes), **{k: [ago(m) for m in v] for k, v in more.items()})
+        (self.home / "waiting.json").write_text(json.dumps(w))
+
+    def called(self):
+        return self.calls() if (self.home / "claude.jsonl").exists() else []
+
+    def test_the_line_sums_up_what_was_typed(self):
+        self.waits()
+        self.run_r("notify")
+        text = self.wait_sent(1)[0][1]
+        self.assertIn("💬 <b>AR1 (Chat drafts)</b>\n• About: Chat drafts are lost on Android &lt;reopen&gt;: find the text event · "
+                      "<code>app</code>\n• Problem: asks you", text)
+        (call,) = self.called()
+        self.assertIn("<typed>\nthe chat screen. Android loses the draft\n</typed>\n\n<typed>\nis there an event for it?\n</typed>", call["prompt"])
+        self.assertEqual(call["account"], str(self.home))                     # the conversation's own account
+        for option, value in (("--tools", ""), ("--model", "haiku")):
+            self.assertEqual(call["argv"][call["argv"].index(option) + 1], value)
+        self.assertTrue({"--safe-mode", "--no-session-persistence"} <= set(call["argv"]))   # no hooks: it would track itself
+
+    def test_the_model_is_asked_once_until_something_new_is_typed(self):
+        self.waits()
+        self.run_r("notify")
+        self.age(20, reminded=[14])
+        self.run_r("notify")
+        self.assertIn("◦ About: Chat drafts are lost on Android", self.wait_sent(2)[1][1])
+        self.assertEqual(len(self.called()), 1)
+        self.typed("the chat screen. Android loses the draft", "now the photos")
+        self.waits()
+        self.run_r("notify")
+        self.assertIn("now the photos", self.called()[1]["prompt"])
+
+    def test_without_a_line_the_users_latest_words_stand_there(self):
+        self.waits()
+        for reply in ("crash", "You've hit your 5-hour limit", "x" * 400):
+            self.env["FAKE_REPLY"] = reply
+            self.assertIn('• About: you wrote "is there an event for it?" · <code>app</code>', self.run_r("notify", "--dry-run").stdout, reply)
+        self.assertNotIn("works", self.waiting())                             # asked again next time
+        self.assertEqual((self.home / "hook.log").read_text().count("summary session=aaaa1111 failed"), 3)
+        self.env["AGENT_REMINDER_SUMMARY_MODEL"] = ""                         # turned off
+        self.assertIn('• About: you wrote "is there an event for it?"', self.run_r("notify", "--dry-run").stdout)
+        self.assertEqual(len(self.called()), 3)
+
+    def test_an_account_at_its_limit_is_not_asked_and_no_other_one_gets_the_words(self):
+        self.spare()
+        self.waits()
+        w = self.waiting()
+        w["limits"] = {os.path.realpath(self.home): (datetime.now().astimezone() + timedelta(hours=1)).isoformat()}
+        (self.home / "waiting.json").write_text(json.dumps(w))
+        self.assertIn('• About: you wrote "is there', self.run_r("notify", "--dry-run").stdout)
+        self.assertEqual(self.called(), [])
+
+    def test_a_wait_answered_while_the_line_is_written_is_not_reminded(self):
+        self.waits()
+        self.env["FAKE_MEANWHILE"] = "%s %s waiting --clear aaaa1111" % (sys.executable, SCRIPTS / "reminder.py")
+        self.run_r("notify")
+        self.assertEqual(len(self.called()), 1)
+        self.assertFalse((self.home / "sent.jsonl").exists())
+
+    def test_a_conversation_nobody_typed_in_keeps_its_name(self):
+        self.typed("Follow-up task AR7 is due and started by itself; the user set due tasks to run without a tap",
+                   "[agent-reminder] The turn above was cut off by the account's usage limit")
+        self.waits()
+        self.assertIn("• About: Chat drafts · <code>app</code>", self.run_r("notify", "--dry-run").stdout)
+        self.assertEqual(self.called(), [])
+
+    def test_only_what_the_user_typed_counts(self):
+        queued = lambda mode, text: {"type": "attachment", "attachment": {"type": "queued_command", "commandMode": mode, "prompt": text}}
+        self.typed("<ide_opened_file>a.kt</ide_opened_file>fix it", more=[
+            {"type": "user", "isMeta": True, "message": {"content": "Base directory for this skill"}},
+            {"type": "user", "isCompactSummary": True, "message": {"content": "This session is being continued"}},
+            {"type": "user", "promptSource": "system", "message": {"content": "<task-notification>x</task-notification>"}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}},
+            {"type": "user", "message": {"content": "[Request interrupted by user]"}},
+            queued("task-notification", "done"), queued("prompt", "and the tests"),
+            {"type": "user", "message": {"content": [{"type": "text", "text": "push it"}, {"type": "image"}]}}])
+        rem = load("reminder")
+        self.assertEqual(rem.typed_prompts(str(self.tr)), ["fix it", "and the tests", "push it"])
+        self.assertEqual(rem.typed_prompts(None), [])
+        self.assertEqual(rem.typed_prompts(str(self.home / "gone.jsonl")), [])
+
+    def test_an_away_mode_ask_has_the_line_too(self):
+        self.run_r("away", "on")
+        p = self.start("PermissionRequest", tool_name="Bash", transcript_path=str(self.tr),
+                       tool_input={"command": "git push origin main", "description": "Push the branch"})
+        self.assertIn("• About: Chat drafts are lost on Android", self.wait_sent(1)[0][1])
+        self.run_r("answer", "AR1", "--pick", "allow")
+        self.finish(p)
 
 
 class PhoneRoute(HookCase):

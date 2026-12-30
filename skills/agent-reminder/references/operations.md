@@ -193,6 +193,17 @@ opens, before its prompt: seen 15/12 in VS Code) and then opens a tab whose firs
   lines (code and name; one line with repo, kind, how long and the `/done_AR…` link; the question), a repeat is one
   line under "Still waiting" without the question, names are cut to 48 characters (`NAME_MAX`). Every item keeps
   its `/done_AR…` link: a reply to the message is matched to the item by it.
+- **The About line of a waiting conversation sums up what the user typed there** (user 30/12/2026: it said the conversation's
+  name, as the title above it does, and a name of a few words did not tell which work it was). `add_work` takes
+  the first message and the last three (`typed_prompts`: also the ones typed while Claude worked, not skill text,
+  notifications or this script's own prompts) and has a small model write one line of at most 100 characters (`sum_up`).
+  - When: only for a message that goes out (a reminder, an away-mode ask), once per new thing typed; waiting.json `works`
+    keeps the line. It takes 4 to 8 seconds, so `notify` then leaves out a wait answered meanwhile.
+  - Where: on the conversation's own account only, never a fallback one, which must not get its words; with `--safe-mode`,
+    no tools and no saved session, so no hook tracks that call as a conversation.
+  - No line (no `claude`, account at its limit, error: `summary session=… failed` in `hook.log`): the user's latest words
+    stand there, `you wrote "…"`. A conversation nobody typed in, a task's own run, keeps its name, the task's title.
+  - `"summary_model"` in `config.json`: another model than `haiku`; `""` asks none and always shows the latest words.
 - **What a conversation writes for the phone has one shape** (user 25/12/2026: the result of AR338 arrived as one paragraph
   of 600 characters; "the ideas apart, a bullet for each, a bullet one level down for an idea under another, no idea
   longer than two lines as shown"). `PHONE_SHAPE`: the first line is the result; after it one idea per `- ` line, what

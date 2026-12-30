@@ -136,6 +136,7 @@ Without Telegram (the default) **nothing leaves your machine**: reminders show u
 - Tap `/done_AR7` in a message to close that item.
 - Turn it off: `./install.sh setup --no-telegram`.
 - Messages in Vietnamese: add `"lang": "vi"` to `~/.claude-agent-reminder/config.json`.
+- The "About" line of a waiting conversation sums up what you typed there: one short Haiku call on that conversation's own account. `"summary_model": ""` in the same file turns it off; your latest words stand there instead.
 
 ### Reply to go on
 

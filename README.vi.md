@@ -135,6 +135,7 @@ Không dùng Telegram (mặc định) thì **không có gì rời khỏi máy**:
 - Bấm `/done_AR7` trong tin để đóng mục đó.
 - Tắt: `./install.sh setup --no-telegram`.
 - Tin nhắn bằng tiếng Việt: thêm `"lang": "vi"` vào `~/.claude-agent-reminder/config.json`.
+- Dòng "Việc" của một conversation đang chờ tóm tắt những gì bạn đã gõ ở đó: một lượt gọi Haiku ngắn, bằng chính tài khoản của conversation ấy. Thêm `"summary_model": ""` vào cùng file để tắt; khi đó dòng này hiện câu bạn nhắn gần nhất.
 
 ### Reply để làm tiếp
 
