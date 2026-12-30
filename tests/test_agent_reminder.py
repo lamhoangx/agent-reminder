@@ -21,6 +21,11 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO / "skills" / "agent-reminder" / "scripts"
 
+# A turn answered from the phone can run these tests, and its variables reach every process a test starts: the hooks
+# there took themselves for a step of that turn (75 failures and 23 errors of 203 tests, 29/12/2026).
+for name in ("AGENT_REMINDER_PHONE", "AGENT_REMINDER_WORKER", "AGENT_REMINDER_ACCOUNT"):
+    os.environ.pop(name, None)
+
 
 # A script loaded in this process reads its store and config.json at import: the one a test set, else an empty one,
 # never this machine's (its "lang": "vi" turned the English text of test_which_code into Vietnamese).
